@@ -11,7 +11,7 @@ This repository holds the source Markdown for the book. The rendered site lives 
 The book is maintained in two languages, kept at parity:
 
 - **English** — [`en/`](en/)
-- **Português (Brasil)** — [`pt/`](pt/)
+- **Português (Brasil)** — [`pt-br/`](pt-br/)
 
 Each language has the same 34 chapters, one Markdown file per chapter, numbered in reading order.
 

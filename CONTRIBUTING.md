@@ -6,12 +6,12 @@ Thanks for helping improve the Glide documentation. This repository holds only t
 
 - **Fixes**: typos, broken links, wrong output, code that no longer compiles.
 - **Clarity**: better explanations, examples, or callouts.
-- **Translations**: keeping the Portuguese (`pt/`) chapters at parity with English (`en/`).
+- **Translations**: keeping the Portuguese (`pt-br/`) chapters at parity with English (`en/`).
 
 ## Repository layout
 
 - `en/` — English chapters.
-- `pt/` — Portuguese (Brazil) chapters.
+- `pt-br/` — Portuguese (Brazil) chapters.
 
 Each language has the same set of chapters, one file per chapter, named `NN-slug.md` and numbered in reading order. A change to a chapter in one language should be mirrored in the other; if you can only do one, say so in the pull request and it will be tracked.
 
