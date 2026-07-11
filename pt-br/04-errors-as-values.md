@@ -39,49 +39,49 @@ fn first_vowel(s: string) -> ?string {
 
 ## Lendo o valor de dentro
 
-Os dois tipos têm dois campos que você pode inspecionar: uma flag e um payload.
+Você inspeciona os dois tipos por meio de **métodos**, não de campos. Dois fazem uma pergunta de sim/não; um entrega o payload.
 
 Para `!T`:
-- `.ok` é `true` quando a operação teve sucesso
-- `.val` contém o valor (só faz sentido quando `.ok` é true)
-- `.err` contém a mensagem (só faz sentido quando `.ok` é false)
+- `.is_ok()` é `true` quando a operação teve sucesso, `.is_err()` quando falhou
+- `.unwrap()` retorna o valor (**entra em pânico** se for o caso de erro)
+- `.unwrap_err()` retorna a mensagem (entra em pânico se na verdade teve sucesso)
 
 ```glide
 let r: !i32 = parse_int("42");
-if r.ok {
-    println!("parsed:", r.val);
+if r.is_ok() {
+    println!("parsed: ${r.unwrap()}");
 } else {
-    println!("error:", r.err);
+    println!("error: ${r.unwrap_err()}");
 }
 ```
 
 Para `?T`:
-- `.has` é `true` quando há um valor
-- `.val` o contém
+- `.is_some()` é `true` quando há um valor, `.is_none()` quando não há
+- `.unwrap()` o retorna (entra em pânico se não houver nada)
 
 ```glide
 let v: ?string = first_vowel("hello");
-if v.has {
-    println!("got:", v.val);
+if v.is_some() {
+    println!("got: ${v.unwrap()}");
 } else {
     println!("no vowel");
 }
 ```
 
-> [!mistake] Não leia `.val` sem verificar a flag primeiro
-> Se você escrever `let x = r.val;` sem confirmar `r.ok`, o compilador vai avisá-lo com um diagnóstico `unchecked-result`. No caminho de falha, `.val` é o valor zerado padrão do tipo — lixo. A verificação existe porque o LSP detecta esse padrão automaticamente. Sempre proteja com `if r.ok { ... }` ou desempacote com `?`.
+> [!mistake] `.unwrap()` entra em pânico — proteja ou forneça um padrão
+> `unwrap()` **não** é uma espiada silenciosa no payload. Se você o chamar no caso de falha, ele imprime `panic: called unwrap() on an err value` e **aborta o processo**. Isso é deliberado: uma falha não verificada deve travar de forma barulhenta, não te entregar um valor-lixo zerado. Só chame `.unwrap()` depois que `.is_ok()` / `.is_some()` tiver confirmado que há algo ali — ou use `?`, `??` ou `.unwrap_or(...)` (abaixo), que nunca entram em pânico.
 
 ## O operador `?`
 
-Verificar `.ok` manualmente após cada chamada que pode falhar fica tedioso rápido:
+Verificar `.is_err()` manualmente após cada chamada que pode falhar fica tedioso rápido:
 
 ```glide
 fn pipeline(s: string) -> !i32 {
     let a: !i32 = parse_int(s);
-    if !a.ok { return err(a.err); }   // interrompe
-    let b: !i32 = parse_int(/* outra coisa */);
-    if !b.ok { return err(b.err); }   // interrompe de novo
-    return ok(a.val + b.val);
+    if a.is_err() { return err(a.unwrap_err()); }   // interrompe
+    let b: !i32 = parse_int(/* outra coisa */ s);
+    if b.is_err() { return err(b.unwrap_err()); }   // interrompe de novo
+    return ok(a.unwrap() + b.unwrap());
 }
 ```
 
@@ -96,13 +96,13 @@ fn pipeline(s: string) -> !i32 {
 ```
 
 O que `?` faz, mecanicamente:
-1. Se o `.ok` do valor for `false`, retorna esse erro da função que o envolve.
-2. Caso contrário, avalia para o `.val`.
+1. Se o valor for o caso de erro (`.is_err()`), retorna esse erro da função que o envolve.
+2. Caso contrário, avalia para o valor desempacotado.
 
 Ele só funciona dentro de uma função que, ela mesma, retorna `!T` (ou `?T`, que tem semântica análoga para `none`).
 
 > [!tip] `?` é o operador mais Glide de todos
-> Se você levar uma coisa deste capítulo, leve esta: `?` é como Glide idiomático trata erros. Longas cadeias de `if !x.ok { return err(...); }` costumam ser sinal de que você deveria usar `?` no lugar. A assinatura ainda anuncia "isso pode falhar"; o corpo apenas sai do caminho.
+> Se você levar uma coisa deste capítulo, leve esta: `?` é como Glide idiomático trata erros. Longas cadeias de `if x.is_err() { return err(...); }` costumam ser sinal de que você deveria usar `?` no lugar. A assinatura ainda anuncia "isso pode falhar"; o corpo apenas sai do caminho.
 
 ## O operador `??`: valores padrão
 
@@ -119,6 +119,42 @@ Se `parse_int` tiver sucesso, `port` recebe seu valor. Se falhar, `port` recebe 
 ```glide
 let first: string = first_vowel(input) ?? "no vowels";
 ```
+
+O lado direito pode ser, ele mesmo, um *erro*. `?? err(msg)` converte um "nada" em uma falha de verdade, para que um `?` seguinte possa carregá-la para cima — uma forma limpa de transformar uma busca `?T` em um `!T`:
+
+```glide
+fn require(k: string) -> !i32 {
+    let v: i32 = (lookup(k) ?? err("missing key"))?;   // none → err → propaga
+    return ok(v);
+}
+```
+
+## Mais formas de desempacotar: a família de métodos
+
+`?` e `??` cobrem a maior parte do código, mas `!T` e `?T` carregam um conjunto mais completo de métodos para quando você quer extrair um valor sem um `if`. Nenhum deles, exceto `.unwrap()`/`.expect()`, pode entrar em pânico:
+
+```glide
+// Abre mão do erro, pega um fallback — nunca entra em pânico:
+let port: i32 = parse_int("").unwrap_or(8080);
+
+// Insista que deu certo; entre em pânico com a SUA mensagem se não deu:
+let n: i32 = parse_int("42").expect("config value must parse");
+
+// Transforma um "nada" de `?T` em um erro `!T` para o `?` carregar:
+let asres: !i32 = lookup("x").ok_or("key not found");
+```
+
+A família completa:
+
+- **`.unwrap_or(x)`** / **`.unwrap_or_else(f)`** — o valor, ou um fallback (uma constante, ou um computado por `f`).
+- **`.expect(msg)`** — como `unwrap()`, mas a mensagem de pânico é sua.
+- **`.map(f)`** — transforma o valor de sucesso/presente, deixando a falha intacta (`!T` → `!U`, `?T` → `?U`).
+- **`.and_then(f)`** — encadeia outro passo que pode falhar; o próprio `f` retorna um `!U` (ou `?U`), e os erros fluem através.
+- **`.ok_or(msg)`** — `?T` → `!T`, fornecendo a mensagem de erro para o caso `none`.
+- **`.filter(pred)`** — `?T` → `?T`, caindo para `none` quando `pred` é falso.
+
+> [!note] Também existe um `?!T` combinado
+> Quando uma busca pode *falhar*, *acertar mas estar corrompida* ou *acertar limpo*, Glide compõe os dois tipos: `?!T` — "um valor, um erro, ou nada" — encaixa um result dentro de um option. Você alcança seu valor da mesma forma (`.is_some()` e então `.unwrap()`, ou `??` para um padrão). É uma forma de nicho; recorra a ela só quando os três desfechos forem genuinamente distintos.
 
 ## Construindo os valores
 
@@ -222,7 +258,7 @@ Mas reserve isso para casos genuinamente "impossíveis". Qualquer coisa que um u
 ## Recapitulando
 
 > [!recap]
-> Glide **não tem exceções**. Falhas vivem nos tipos de retorno. Use `!T` para falhas com um motivo e `?T` para "pode ser nada." Verifique `.ok` / `.has` antes de ler `.val`, ou use `?` para interromper automaticamente. `??` fornece um valor padrão. `defer` executa a limpeza em qualquer saída; `defer_err` apenas no caminho de erro. `panic!` é para estados impossíveis, não para erros do usuário.
+> Glide **não tem exceções**. Falhas vivem nos tipos de retorno. Use `!T` para falhas com um motivo e `?T` para "pode ser nada." Verifique `.is_ok()` / `.is_some()` antes de `.unwrap()` (que entra em pânico na falha), ou use `?` para interromper automaticamente. `??` fornece um valor padrão — e `?? err(msg)` promove um "nada" a um erro de verdade. `.unwrap_or`, `.map`, `.and_then` e `.ok_or` completam o ferramental. `defer` executa a limpeza em qualquer saída; `defer_err` apenas no caminho de erro. `panic!` é para estados impossíveis, não para erros do usuário.
 
 ## Para onde ir agora
 

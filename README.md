@@ -4,7 +4,7 @@ The official documentation for the [Glide programming language](https://github.c
 
 This repository holds the source Markdown for the book. The rendered site lives at **[glide-lang.org/book](https://glide-lang.org/book)**.
 
-> This documentation tracks **Glide 0.4.x**. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how it stays in sync with the compiler.
+> This documentation tracks **Glide 0.9.2**. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how it stays in sync with the compiler.
 
 ## Languages
 
@@ -13,7 +13,7 @@ The book is maintained in two languages, kept at parity:
 - **English** — [`en/`](en/)
 - **Português (Brasil)** — [`pt-br/`](pt-br/)
 
-Each language has the same 34 chapters, one Markdown file per chapter, numbered in reading order.
+Each language has the same 38 chapters, one Markdown file per chapter, numbered in reading order.
 
 ## Chapters
 
@@ -28,31 +28,35 @@ Each language has the same 34 chapters, one Markdown file per chapter, numbered 
 | 07 | Structs, enums, traits, generics |
 | 08 | Concurrency |
 | 09 | Modules and packages |
-| 10 | Standard library |
-| 11 | Prelude |
-| 12 | Strings |
-| 13 | Vectors |
-| 14 | Collections |
-| 15 | Iterators |
-| 16 | Math |
-| 17 | Time |
-| 18 | Filesystem and I/O |
-| 19 | OS |
-| 20 | Env |
-| 21 | Process |
-| 22 | JSON |
-| 23 | Regex |
-| 24 | Random |
-| 25 | Encoding |
-| 26 | Log |
-| 27 | Sync |
-| 28 | CLI |
-| 29 | Net |
-| 30 | Mail |
-| 31 | System |
-| 32 | HTTP server |
-| 33 | Testing and benchmarks |
-| 34 | FFI and escape hatches |
+| 10 | Package management |
+| 11 | Standard library |
+| 12 | Prelude |
+| 13 | Strings |
+| 14 | Vectors |
+| 15 | Slices |
+| 16 | Collections |
+| 17 | Iterators |
+| 18 | Math |
+| 19 | Time |
+| 20 | Filesystem and I/O |
+| 21 | OS |
+| 22 | Env |
+| 23 | Process |
+| 24 | JSON |
+| 25 | Regex |
+| 26 | Random |
+| 27 | Encoding |
+| 28 | Cryptography |
+| 29 | Log |
+| 30 | Sync |
+| 31 | CLI |
+| 32 | Net |
+| 33 | TLS and secure networking |
+| 34 | Mail |
+| 35 | System |
+| 36 | HTTP server |
+| 37 | Testing and benchmarks |
+| 38 | FFI and escape hatches |
 
 ## Reading locally
 

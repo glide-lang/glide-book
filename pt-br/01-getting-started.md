@@ -18,17 +18,20 @@ curl -fsSL https://glide-lang.org/install.sh | bash
 
 No Windows, abra o PowerShell e cole isso:
 
-```sh
-iwr -useb https://glide-lang.org/install.ps1 | iex
+```powershell
+irm https://glide-lang.org/install.ps1 | iex
 ```
 
-O instalador coloca um único executável em `~/.glide/bin/glide` e imprime a linha que você precisa adicionar ao `PATH` do seu shell. Reinicie o terminal e então verifique:
+Os dois instaladores buscam a **última release automaticamente** — não há versão para escolher. No Linux e no macOS o instalador coloca um wrapper em `~/.local/bin/glide` (o compilador em si fica em `~/.local/share/glide`); no Windows ele instala sob `%LOCALAPPDATA%` e atualiza o seu `PATH`. Reinicie o terminal e então verifique:
 
 ```sh
 glide version
 ```
 
-Você deve ver `glide 0.4.1` ou mais recente. Este livro documenta o Glide 0.4.1.
+Você deve ver `glide 0.9.2` ou mais recente. Este livro documenta o Glide 0.9.2.
+
+> [!tip] Qual build eu recebo?
+> O padrão é um binário pequeno (~3 MB) que compila o seu código com o `gcc` ou `clang` que já existe na sua máquina. Se você prefere um toolchain que não precisa de *nada* mais instalado, adicione `--bundle` (bash) ou `-Bundle` (PowerShell): o build self-contained traz o seu próprio backend C e até compila cruzado sem nenhum compilador do sistema. Tudo neste livro funciona igual nos dois.
 
 > [!note] Os mesmos comandos em todos os sistemas
 > O Glide é de primeira classe nas três plataformas: Linux, macOS e Windows cada um compila e roda o toolchain completo e a suíte de testes. Os comandos `run`, `build` e `check` funcionam de forma idêntica em cada um, então nada neste livro é específico de um sistema operacional, a menos que isso seja dito.
@@ -118,14 +121,14 @@ glide check     # faz verificação de tipos sem compilar — retorno rápido pa
 Toda CLI tem dezenas de opções. Esses quatro cobrem a maior parte de um dia real escrevendo Glide:
 
 - **`glide run`** — compila e executa. O padrão enquanto você escreve código. Passe um caminho de arquivo (`glide run foo.glide`) para casos avulsos, ou apenas `glide run` dentro de um projeto.
-- **`glide build`** — compila e para. Use `--release` para o build otimizado que vai para produção (ele faz strip do binário e deixa o linker descartar código não utilizado — um hello world vai de ~515KB para ~87KB). Use `--target=x86_64-linux-gnu` (ou `aarch64-apple-darwin`, ou `x86_64-windows-gnu`) para compilar cruzado para outro sistema operacional sem sair da sua máquina. Há ainda outros modos de build — `--tiny` para um binário hospedado mínimo, `--no-std` para builds freestanding/de kernel — e você pode encaminhar flags diretamente para o compilador C (por exemplo, `--opt=3`, `--cflag=-march=native`).
+- **`glide build`** — compila e para. Por padrão o binário é **totalmente estático** (musl no Linux), então roda em qualquer máquina daquele SO/arquitetura sem nenhuma biblioteca compartilhada para levar junto; `--dynamic` desativa isso. Use `--release` para o build de produção otimizado (faz strip do binário e deixa o linker descartar código não utilizado). Use `--target=x86_64-linux-musl` (ou `aarch64-apple-darwin`, ou `x86_64-windows-gnu`) para compilar cruzado para outro sistema operacional sem sair da sua máquina — a biblioteca C do alvo é baixada uma vez, no primeiro uso. Há ainda outros modos de build — `--tiny` para um binário hospedado mínimo, `--no-std` para builds freestanding/de kernel — e você pode encaminhar flags diretamente para o compilador C (por exemplo, `--opt=3`, `--cflag=-march=native`).
 - **`glide check`** — somente verificação de tipos, sem geração de código de máquina. Usado por editores e CI. Rápido: consegue apontar uma incompatibilidade de tipos em milissegundos.
 - **`glide new <name>`** — cria um projeto novo. Use `glide new <name> --lib` se você estiver começando uma biblioteca da qual outros vão depender.
 
-Mais dois que você vai conhecer em [Módulos e pacotes](/book/09-modules-and-packages):
+Mais dois que você vai conhecer em [Gerenciamento de pacotes](/book/10-package-management):
 
-- **`glide add <name> <github.com/user/repo> <rev>`** — adiciona uma dependência externa ao `glide.glide`.
-- **`glide fetch`** — baixa as dependências declaradas no manifesto para `glide_modules/`.
+- **`glide add <user/repo>`** — adiciona uma dependência externa ao `glide.glide` (há também a forma mais longa `glide add <name> <git-url> <rev>`).
+- **`glide fetch`** — baixa as dependências declaradas no manifesto para `build/deps/`.
 
 ## O que aconteceu por baixo dos panos
 
@@ -134,10 +137,10 @@ Quando você rodou `glide run hello.glide`, o toolchain passou por cinco etapas:
 1. **Parse** — lê o texto e constrói uma árvore (uma AST) que representa a estrutura do programa.
 2. **Verificação de tipos** — verifica se toda variável é usada no tipo em que foi declarada, se toda função recebe os tipos de argumento corretos e se todo valor vive tempo suficiente. É aqui que a maioria dos erros de iniciante é capturada — em tempo de compilação, antes de o programa executar.
 3. **Emissão de C** — traduz a AST para código-fonte C.
-4. **Compilação do C** — invoca o compilador C do sistema (`cc`, `clang` ou o `zig cc` embutido).
+4. **Compilação do C** — invoca um compilador C: o `cc` / `clang` da sua máquina por padrão, ou o backend embutido numa instalação `--bundle`.
 5. **Execução** — executa o binário resultante.
 
-Você pode parar em qualquer etapa. `glide check` para após a etapa 2. `glide build --emit-c` mantém o C gerado em `./build/` caso você queira dar uma olhada. O binário final é apenas um executável nativo comum — empacote-o, envie-o, rode-o em um servidor sem o Glide instalado.
+Você pode parar em qualquer etapa. `glide check` para após a etapa 2. `glide emit hello.glide` imprime o C gerado no stdout caso você queira dar uma olhada. O binário final é apenas um executável nativo comum — empacote-o, envie-o, rode-o em um servidor sem o Glide instalado.
 
 > [!note] Vindo do Python ou do JavaScript?
 > Python e JavaScript pulam as etapas 3 e 4: o interpretador lê o seu código-fonte e o executa diretamente a cada vez. É por isso que um erro de digitação em uma função do Python que nunca é chamada não falha até que a função seja de fato chamada. Em Glide, a etapa 2 (verificação de tipos) captura muito mais bugs **antes de o programa rodar**, em troca de um ciclo de edição um pouco mais lento. A meta é manter esse ciclo em poucos segundos.

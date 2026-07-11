@@ -39,49 +39,49 @@ fn first_vowel(s: string) -> ?string {
 
 ## Reading the value out
 
-Both types have two fields you can peek at: a flag and a payload.
+You inspect both types through **methods**, not fields. Two ask a yes/no question; one hands you the payload.
 
 For `!T`:
-- `.ok` is `true` when the operation succeeded
-- `.val` holds the value (only meaningful when `.ok` is true)
-- `.err` holds the message (only meaningful when `.ok` is false)
+- `.is_ok()` is `true` when the operation succeeded, `.is_err()` when it failed
+- `.unwrap()` returns the value (**panics** if it's the error case)
+- `.unwrap_err()` returns the message (panics if it actually succeeded)
 
 ```glide
 let r: !i32 = parse_int("42");
-if r.ok {
-    println!("parsed:", r.val);
+if r.is_ok() {
+    println!("parsed: ${r.unwrap()}");
 } else {
-    println!("error:", r.err);
+    println!("error: ${r.unwrap_err()}");
 }
 ```
 
 For `?T`:
-- `.has` is `true` when there's a value
-- `.val` holds it
+- `.is_some()` is `true` when there's a value, `.is_none()` when there isn't
+- `.unwrap()` returns it (panics if there's nothing)
 
 ```glide
 let v: ?string = first_vowel("hello");
-if v.has {
-    println!("got:", v.val);
+if v.is_some() {
+    println!("got: ${v.unwrap()}");
 } else {
     println!("no vowel");
 }
 ```
 
-> [!mistake] Don't read `.val` without checking the flag first
-> If you write `let x = r.val;` without confirming `r.ok`, the compiler will warn you with an `unchecked-result` diagnostic. On the failure path, `.val` is whatever zeroed value the type defaults to — garbage. The check exists because the LSP catches this pattern automatically. Always guard with `if r.ok { ... }` or unwrap with `?`.
+> [!mistake] `.unwrap()` panics — guard it or default it
+> `unwrap()` is **not** a silent peek at the payload. If you call it on the failure case, it prints `panic: called unwrap() on an err value` and **aborts the process**. That's deliberate: an unchecked failure should crash loudly, not hand you a zeroed-out garbage value. Only call `.unwrap()` after `.is_ok()` / `.is_some()` has confirmed there's something there — or reach for `?`, `??`, or `.unwrap_or(...)` (below), which never panic.
 
 ## The `?` operator
 
-Manually checking `.ok` after every fallible call gets tedious fast:
+Manually checking `.is_err()` after every fallible call gets tedious fast:
 
 ```glide
 fn pipeline(s: string) -> !i32 {
     let a: !i32 = parse_int(s);
-    if !a.ok { return err(a.err); }   // bail
-    let b: !i32 = parse_int(/* something else */);
-    if !b.ok { return err(b.err); }   // bail again
-    return ok(a.val + b.val);
+    if a.is_err() { return err(a.unwrap_err()); }   // bail
+    let b: !i32 = parse_int(/* something else */ s);
+    if b.is_err() { return err(b.unwrap_err()); }   // bail again
+    return ok(a.unwrap() + b.unwrap());
 }
 ```
 
@@ -96,13 +96,13 @@ fn pipeline(s: string) -> !i32 {
 ```
 
 What `?` does, mechanically:
-1. If the value's `.ok` is `false`, return that error from the enclosing function.
-2. Otherwise, evaluate to the `.val`.
+1. If the value is the error case (`.is_err()`), return that error from the enclosing function.
+2. Otherwise, evaluate to the unwrapped value.
 
 It only works inside a function that itself returns `!T` (or `?T`, which has analogous semantics for `none`).
 
 > [!tip] `?` is the most Glide-y operator
-> If you take one thing from this chapter, take this: `?` is how idiomatic Glide handles errors. Long chains of `if !x.ok { return err(...); }` are usually a sign that you should be using `?` instead. The signature still announces "this can fail"; the body just gets out of the way.
+> If you take one thing from this chapter, take this: `?` is how idiomatic Glide handles errors. Long chains of `if x.is_err() { return err(...); }` are usually a sign that you should be using `?` instead. The signature still announces "this can fail"; the body just gets out of the way.
 
 ## The `??` operator: defaults
 
@@ -119,6 +119,42 @@ If `parse_int` succeeds, `port` gets its value. If it fails, `port` gets `8080`.
 ```glide
 let first: string = first_vowel(input) ?? "no vowels";
 ```
+
+The right-hand side can itself be an *error*. `?? err(msg)` converts a "nothing" into a real failure, so a following `?` can carry it upward — a clean way to turn an `?T` lookup into an `!T`:
+
+```glide
+fn require(k: string) -> !i32 {
+    let v: i32 = (lookup(k) ?? err("missing key"))?;   // none → err → propagates
+    return ok(v);
+}
+```
+
+## More ways to unpack: the method family
+
+`?` and `??` cover most code, but `!T` and `?T` carry a fuller set of methods for when you want a value out without an `if`. None of these except `.unwrap()`/`.expect()` can panic:
+
+```glide
+// Give up the error, take a fallback — never panics:
+let port: i32 = parse_int("").unwrap_or(8080);
+
+// Insist it worked; panic with YOUR message if it didn't:
+let n: i32 = parse_int("42").expect("config value must parse");
+
+// Turn a `?T` "nothing" into an `!T` error so `?` can carry it:
+let asres: !i32 = lookup("x").ok_or("key not found");
+```
+
+The full family:
+
+- **`.unwrap_or(x)`** / **`.unwrap_or_else(f)`** — the value, or a fallback (a constant, or one computed by `f`).
+- **`.expect(msg)`** — like `unwrap()`, but the panic message is yours.
+- **`.map(f)`** — transform the success/present value, leaving the failure untouched (`!T` → `!U`, `?T` → `?U`).
+- **`.and_then(f)`** — chain another fallible step; `f` itself returns an `!U` (or `?U`), and the errors flow through.
+- **`.ok_or(msg)`** — `?T` → `!T`, supplying the error message for the `none` case.
+- **`.filter(pred)`** — `?T` → `?T`, dropping to `none` when `pred` is false.
+
+> [!note] There's also a combined `?!T`
+> When a lookup can *miss*, *hit but be corrupt*, or *hit cleanly*, Glide composes the two types: `?!T` — "a value, an error, or nothing" — layers a result inside an option. You reach its value the same way (`.is_some()` then `.unwrap()`, or `??` for a default). It's a niche shape; reach for it only when all three outcomes are genuinely distinct.
 
 ## Constructing the values
 
@@ -222,7 +258,7 @@ But save this for genuine "impossible" cases. Anything a user or the network can
 ## Recap
 
 > [!recap]
-> Glide has **no exceptions**. Failures live in return types. Use `!T` for failures with a reason and `?T` for "might be nothing." Check `.ok` / `.has` before reading `.val`, or use `?` to bail automatically. `??` provides a default value. `defer` runs cleanup on any exit; `defer_err` only on the error path. `panic!` is for impossible states, not for user errors.
+> Glide has **no exceptions**. Failures live in return types. Use `!T` for failures with a reason and `?T` for "might be nothing." Check `.is_ok()` / `.is_some()` before `.unwrap()` (which panics on failure), or use `?` to bail automatically. `??` provides a default value — and `?? err(msg)` upgrades a "nothing" into a real error. `.unwrap_or`, `.map`, `.and_then`, and `.ok_or` round out the toolkit. `defer` runs cleanup on any exit; `defer_err` only on the error path. `panic!` is for impossible states, not for user errors.
 
 ## Where to next
 

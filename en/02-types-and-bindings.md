@@ -31,6 +31,13 @@ count = count + 1;   // ✓ count is mutable
 count = count + 1;
 ```
 
+`mut` is **per binding**. When a `let` unpacks a **tuple** (a fixed group of values returned together), each name gets its own `mut`, so you can make one part reassignable while the rest stay fixed:
+
+```glide
+let (mut lo, hi) = bounds();   // lo is mutable, hi is not
+lo = lo + 1;
+```
+
 ### Compound assignment
 
 Writing `count = count + 1` over and over gets noisy. Glide has the usual **compound assignment operators** — they read and write the binding in one step, so they only work on a `mut` value. `x += 3;` is exactly shorthand for `x = x + 3;`.
@@ -111,6 +118,16 @@ let mask: u32  = 0xFFFF_0000;      // hex
 let bits: u8   = 0b1010_1100;      // binary
 let count: i32 = 1_000_000;        // plain decimal
 ```
+
+A decimal literal can also carry a **type suffix** that pins its type on the spot, so you don't need a `: T` annotation at all:
+
+```glide
+let byte = 200u8;    // a u8
+let big  = 5i64;     // an i64
+let word = 65000u16; // a u16
+```
+
+This is handy when a value would otherwise be inferred as `i32` but you need a specific width — for example an argument you're passing to a function that expects a `u8`. (The suffix only attaches to decimal literals; a hex or binary literal takes its width from the annotation.)
 
 There are **no implicit narrowing conversions**. To go from `i64` to `i32` you write the cast yourself with `as`:
 
@@ -242,17 +259,43 @@ primes.push_all!(2, 3, 5, 7, 11);
 > [!try]
 > Make a `Vector<string>` with `Vector::new()` and push three of your favourite words. Loop over it with `for x in v { println!(x); }`. Then call `.len()` on it and print the count.
 
-## HashMaps
+## Slices: borrowed views
 
-`HashMap<V>` is a string-keyed hash table. The values can be any type `V`:
+A **slice**, written `[]T`, is a lightweight *view* into a run of `T` values that something else owns. Under the hood it's just a pointer and a length, so passing one around copies no data. You get a slice over a vector's contents with `.as_slice()`:
 
 ```glide
-let h: *HashMap<i32> = HashMap::new();
-h.insert("alice", 30);
-h.insert("bob",   25);
+fn sum(xs: []i32) -> i32 {
+    let mut total: i32 = 0;
+    for i in 0..xs.len {
+        total += xs[i];
+    }
+    return total;
+}
 
-if h.contains("alice") {
-    println!("alice is", h.get("alice"));
+fn main() {
+    let v: *Vector<i32> = Vector::new();
+    v.push_all!(1, 2, 3, 4);
+    println!("sum:", sum(v.as_slice()));   // borrows v, no copy
+}
+```
+
+A slice's length is the field `xs.len` (no parentheses), and you index it with `xs[i]` — indexing is bounds-checked, so an out-of-range index panics rather than reading garbage. Writing a function against `[]T` instead of `*Vector<T>` keeps it general: it works with any contiguous source of `T`. Range-slicing (`xs[1..3]`) and the zero-copy `[]u8` view of a string's bytes (`s.as_bytes()`) are covered in full in [Slices](/book/15-slices).
+
+## HashMaps
+
+`HashMap<V>` is a string-keyed hash table. The values can be any type `V`. Unlike `Vector`, it isn't in the prelude, so import it first:
+
+```glide
+import stdlib::hashmap::*;
+
+fn main() {
+    let h: *HashMap<i32> = HashMap::new();
+    h.insert("alice", 30);
+    h.insert("bob",   25);
+
+    if h.contains("alice") {
+        println!("alice is", h.get("alice"));
+    }
 }
 ```
 
@@ -285,4 +328,4 @@ fn parse(s: string) -> !i32 {
 Values are catalogued. Next you'll move them around with [Functions and control flow](/book/03-functions-and-control-flow).
 
 > [!recap]
-> Every binding has an explicit type, written next to the name. `let` is immutable by default; `mut` makes it reassignable; `const` is compile-time. Integers come in fixed widths (`i8`–`i128`, `u8`–`u128`, plus software `i256`/`u256`); pick the smallest one that fits — there is no generic `int`. Floats: `f32` / `f64`. No implicit narrowing — use `as` to cast. Compound assignment (`+=` through `>>=`) updates a `mut` binding in place. Strings are UTF-8. Heap values like `Vector<T>` and `HashMap<V>` use pointer types (`*Vector<i32>`). `?T` and `!T` are how Glide expresses "might be empty" and "might fail" — no exceptions.
+> Every binding has an explicit type, written next to the name. `let` is immutable by default; `mut` makes it reassignable; `const` is compile-time. Integers come in fixed widths (`i8`–`i128`, `u8`–`u128`, plus software `i256`/`u256`); pick the smallest one that fits — there is no generic `int`. Floats: `f32` / `f64`. A decimal literal can pin its own width with a suffix (`200u8`, `5i64`). No implicit narrowing — use `as` to cast. Compound assignment (`+=` through `>>=`) updates a `mut` binding in place; when a `let` unpacks a tuple, each name takes its own `mut`. Strings are UTF-8. Heap values like `Vector<T>` and `HashMap<V>` use pointer types (`*Vector<i32>`), and a `[]T` slice is a copy-free borrowed view into one. `?T` and `!T` are how Glide expresses "might be empty" and "might fail" — no exceptions.

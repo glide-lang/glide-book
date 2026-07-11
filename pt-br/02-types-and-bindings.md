@@ -31,6 +31,13 @@ count = count + 1;   // ✓ count é mutável
 count = count + 1;
 ```
 
+O `mut` é **por binding**. Quando um `let` desempacota uma **tupla** (um grupo fixo de valores retornados juntos), cada nome recebe o seu próprio `mut`, então você pode tornar uma parte reatribuível enquanto o resto permanece fixo:
+
+```glide
+let (mut lo, hi) = bounds();   // lo é mutável, hi não
+lo = lo + 1;
+```
+
 ### Atribuição composta
 
 Escrever `count = count + 1` repetidamente fica verboso. O Glide tem os **operadores de atribuição composta** de sempre — eles leem e escrevem o binding em um único passo, então só funcionam sobre um valor `mut`. `x += 3;` é exatamente uma abreviação de `x = x + 3;`.
@@ -111,6 +118,16 @@ let mask: u32  = 0xFFFF_0000;      // hex
 let bits: u8   = 0b1010_1100;      // binário
 let count: i32 = 1_000_000;        // decimal simples
 ```
+
+Um literal decimal também pode carregar um **sufixo de tipo** que fixa seu tipo ali mesmo, dispensando por completo a anotação `: T`:
+
+```glide
+let byte = 200u8;    // um u8
+let big  = 5i64;     // um i64
+let word = 65000u16; // um u16
+```
+
+Isso é útil quando um valor seria inferido como `i32`, mas você precisa de uma largura específica — por exemplo, um argumento que você vai passar para uma função que espera um `u8`. (O sufixo só se aplica a literais decimais; um literal hexadecimal ou binário recebe sua largura da anotação.)
 
 **Não há conversões implícitas de redução de largura**. Para ir de `i64` para `i32`, você escreve a conversão explicitamente com `as`:
 
@@ -242,17 +259,43 @@ primes.push_all!(2, 3, 5, 7, 11);
 > [!try]
 > Crie um `Vector<string>` com `Vector::new()` e adicione três das suas palavras favoritas. Percorra-o com `for x in v { println!(x); }`. Em seguida, chame `.len()` nele e imprima a contagem.
 
-## HashMaps
+## Slices: visões emprestadas
 
-`HashMap<V>` é uma tabela hash com chaves do tipo string. Os valores podem ser de qualquer tipo `V`:
+Um **slice**, escrito `[]T`, é uma *visão* leve sobre uma sequência de valores `T` cuja posse pertence a outra coisa. Por baixo dos panos é apenas um ponteiro e um comprimento, então passá-lo adiante não copia dado nenhum. Você obtém um slice sobre o conteúdo de um vector com `.as_slice()`:
 
 ```glide
-let h: *HashMap<i32> = HashMap::new();
-h.insert("alice", 30);
-h.insert("bob",   25);
+fn sum(xs: []i32) -> i32 {
+    let mut total: i32 = 0;
+    for i in 0..xs.len {
+        total += xs[i];
+    }
+    return total;
+}
 
-if h.contains("alice") {
-    println!("alice is", h.get("alice"));
+fn main() {
+    let v: *Vector<i32> = Vector::new();
+    v.push_all!(1, 2, 3, 4);
+    println!("sum:", sum(v.as_slice()));   // empresta v, sem cópia
+}
+```
+
+O comprimento de um slice é o campo `xs.len` (sem parênteses), e você indexa com `xs[i]` — a indexação é verificada contra os limites, então um índice fora do intervalo causa um panic em vez de ler lixo. Escrever uma função sobre `[]T` em vez de `*Vector<T>` a mantém genérica: ela funciona com qualquer fonte contígua de `T`. O fatiamento por intervalo (`xs[1..3]`) e a visão `[]u8` sem cópia dos bytes de uma string (`s.as_bytes()`) são abordados em detalhe em [Slices](/book/15-slices).
+
+## HashMaps
+
+`HashMap<V>` é uma tabela hash com chaves do tipo string. Os valores podem ser de qualquer tipo `V`. Diferente de `Vector`, ele não está no prelúdio, então importe-o antes:
+
+```glide
+import stdlib::hashmap::*;
+
+fn main() {
+    let h: *HashMap<i32> = HashMap::new();
+    h.insert("alice", 30);
+    h.insert("bob",   25);
+
+    if h.contains("alice") {
+        println!("alice is", h.get("alice"));
+    }
 }
 ```
 
@@ -285,4 +328,4 @@ fn parse(s: string) -> !i32 {
 Os valores estão catalogados. A seguir você vai movimentá-los com [Funções e fluxo de controle](/book/03-functions-and-control-flow).
 
 > [!recap]
-> Todo binding tem um tipo explícito, escrito ao lado do nome. `let` é imutável por padrão; `mut` o torna reatribuível; `const` é em tempo de compilação. Inteiros vêm em larguras fixas (`i8`–`i128`, `u8`–`u128`, mais os de software `i256`/`u256`); escolha o menor que caiba — não existe `int` genérico. Floats: `f32` / `f64`. Sem redução implícita de largura — use `as` para converter. Atribuição composta (de `+=` a `>>=`) atualiza um binding `mut` no lugar. Strings são UTF-8. Valores no heap como `Vector<T>` e `HashMap<V>` usam tipos ponteiro (`*Vector<i32>`). `?T` e `!T` são como o Glide expressa "pode estar vazio" e "pode falhar" — sem exceções.
+> Todo binding tem um tipo explícito, escrito ao lado do nome. `let` é imutável por padrão; `mut` o torna reatribuível; `const` é em tempo de compilação. Inteiros vêm em larguras fixas (`i8`–`i128`, `u8`–`u128`, mais os de software `i256`/`u256`); escolha o menor que caiba — não existe `int` genérico. Floats: `f32` / `f64`. Um literal decimal pode fixar sua própria largura com um sufixo (`200u8`, `5i64`). Sem redução implícita de largura — use `as` para converter. Atribuição composta (de `+=` a `>>=`) atualiza um binding `mut` no lugar; quando um `let` desempacota uma tupla, cada nome recebe o seu próprio `mut`. Strings são UTF-8. Valores no heap como `Vector<T>` e `HashMap<V>` usam tipos ponteiro (`*Vector<i32>`), e um slice `[]T` é uma visão emprestada, sem cópia, sobre um deles. `?T` e `!T` são como o Glide expressa "pode estar vazio" e "pode falhar" — sem exceções.

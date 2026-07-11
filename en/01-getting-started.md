@@ -18,17 +18,20 @@ curl -fsSL https://glide-lang.org/install.sh | bash
 
 On Windows, open PowerShell and paste this:
 
-```sh
-iwr -useb https://glide-lang.org/install.ps1 | iex
+```powershell
+irm https://glide-lang.org/install.ps1 | iex
 ```
 
-The installer drops a single executable at `~/.glide/bin/glide` and prints the line you need to add to your shell's `PATH`. Restart your terminal, then check:
+Both installers fetch the **latest release automatically** — there's no version to pick. On Linux and macOS the installer drops a wrapper at `~/.local/bin/glide` (the compiler itself lives under `~/.local/share/glide`); on Windows it installs under `%LOCALAPPDATA%` and updates your `PATH`. Restart your terminal, then check:
 
 ```sh
 glide version
 ```
 
-You should see `glide 0.4.1` or newer. This book documents Glide 0.4.1.
+You should see `glide 0.9.2` or newer. This book documents Glide 0.9.2.
+
+> [!tip] Which build do I get?
+> The default is a small (~3 MB) binary that compiles your code with the `gcc` or `clang` already on your machine. If you'd rather have a toolchain that needs *nothing* else installed, add `--bundle` (bash) or `-Bundle` (PowerShell): the self-contained build ships its own C backend and can even cross-compile with no system compiler at all. Everything in this book works the same on either.
 
 > [!note] Same commands on every OS
 > Glide is first-class on all three platforms: Linux, macOS, and Windows each build and run the full toolchain and test suite. The `run`, `build`, and `check` commands work identically on each, so nothing in this book is OS-specific unless it says so.
@@ -118,14 +121,14 @@ glide check     # type-checks without compiling — fast feedback for your edito
 Every CLI has dozens of options. These four cover most of an actual day of writing Glide:
 
 - **`glide run`** — compile and execute. The default while writing code. Pass a file path (`glide run foo.glide`) for one-offs, or just `glide run` inside a project.
-- **`glide build`** — compile and stop. Pass `--release` for the optimized build that goes to production (it strips the binary and lets the linker drop unused code — a hello world goes from ~515KB to ~87KB). Pass `--target=x86_64-linux-gnu` (or `aarch64-apple-darwin`, or `x86_64-windows-gnu`) to cross-compile for another OS without leaving your machine. There are further build modes too — `--tiny` for a minimal hosted binary, `--no-std` for freestanding/kernel builds — and you can forward flags straight to the C compiler (e.g. `--opt=3`, `--cflag=-march=native`).
+- **`glide build`** — compile and stop. By default the binary is **fully static** (musl on Linux), so it runs on any machine of that OS/arch with no shared libraries to ship; `--dynamic` opts back out. Pass `--release` for the optimized production build (it strips the binary and lets the linker drop unused code). Pass `--target=x86_64-linux-musl` (or `aarch64-apple-darwin`, or `x86_64-windows-gnu`) to cross-compile for another OS without leaving your machine — the target's C library is fetched once on first use. There are further build modes too — `--tiny` for a minimal hosted binary, `--no-std` for freestanding/kernel builds — and you can forward flags straight to the C compiler (e.g. `--opt=3`, `--cflag=-march=native`).
 - **`glide check`** — type-check only, no machine code generated. Used by editors and CI. Fast: it can tell you about a type mismatch in milliseconds.
 - **`glide new <name>`** — scaffold a fresh project. Use `glide new <name> --lib` if you're starting a library others will depend on.
 
-Two more you'll meet in [Modules and packages](/book/09-modules-and-packages):
+Two more you'll meet in [Package management](/book/10-package-management):
 
-- **`glide add <name> <github.com/user/repo> <rev>`** — add an external dependency to `glide.glide`.
-- **`glide fetch`** — download the dependencies declared in the manifest into `glide_modules/`.
+- **`glide add <user/repo>`** — add an external dependency to `glide.glide` (there's a longer `glide add <name> <git-url> <rev>` form too).
+- **`glide fetch`** — download the dependencies declared in the manifest into `build/deps/`.
 
 ## What just happened under the hood
 
@@ -134,10 +137,10 @@ When you ran `glide run hello.glide`, the toolchain went through five stages:
 1. **Parse** — read the text into a tree (an AST) that represents the program's structure.
 2. **Type-check** — verify every variable is used at the type it was declared, every function gets the right argument types, and every value lives long enough. This is where most beginner mistakes are caught — at compile time, before the program ever runs.
 3. **Emit C** — translate the AST into C source code.
-4. **Compile C** — invoke the system C compiler (`cc`, `clang`, or the bundled `zig cc`).
+4. **Compile C** — invoke a C compiler: the `cc` / `clang` on your machine by default, or the backend baked into a `--bundle` install.
 5. **Run** — execute the resulting binary.
 
-You can stop at any step. `glide check` halts after step 2. `glide build --emit-c` keeps the generated C in `./build/` if you want to peek. The end-product binary is just a regular native executable — strip it, ship it, run it on a server without Glide installed.
+You can stop at any step. `glide check` halts after step 2. `glide emit hello.glide` prints the generated C to stdout if you want to peek. The end-product binary is just a regular native executable — strip it, ship it, run it on a server without Glide installed.
 
 > [!note] Coming from Python or JavaScript?
 > Python and JavaScript skip steps 3-4: the interpreter reads your source and runs it directly each time. That's why a Python typo in a function you never call doesn't fail until the function is called. In Glide, step 2 (type-check) catches a lot more bugs **before the program runs**, in exchange for a slower edit cycle. We try to keep that cycle in single-digit seconds.

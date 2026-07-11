@@ -39,12 +39,13 @@ fn shout(msg: string) {
 Exatamente como você esperaria:
 
 ```glide
-fn main() -> i32 {
+fn main() {
     let s: i32 = add(3, 4);
-    println!(s);    // 7
-    return 0;
+    println!("s = ${s}");    // s = 7
 }
 ```
+
+Duas pequenas coisas aqui. `${s}` é **interpolação de string** — dentro de um literal de string, `${expr}` é substituído pelo valor de `expr` (é `${}`, não o `{}` posicional que você talvez conheça de outras linguagens). E este `main` **não tem tipo de retorno**: um `fn main()` que não retorna nada é válido. Você só escreve `fn main() -> i32` quando se importa com o **código de saída** do processo (`return 0;` para sucesso) — como fizemos em [Primeiros passos](/book/01-getting-started).
 
 ### Passando valores grandes
 
@@ -53,20 +54,19 @@ Escalares (`i32`, `bool`, `f64`...) são passados **por valor** — o receptor r
 Se você quiser que o receptor *leia* um valor da heap sem assumir a posse dele, você passa um **empréstimo**:
 
 ```glide
-fn print_first(v: &*Vector<i32>) {
+fn print_first(v: &Vector<i32>) {
     println!(v.get(0));
 }
 
-fn main() -> i32 {
+fn main() {
     let v: *Vector<i32> = Vector::new();
     v.push_all!(1, 2, 3);
-    print_first(&v);
+    print_first(v);      // passe direto — o dono empresta acesso de leitura
     println!(v.len());   // ainda é nosso — empréstimos não consomem
-    return 0;
 }
 ```
 
-O `&` significa "empréstimo" — como emprestar um livro. As regras de empréstimo têm um capítulo inteiro ([Modelo de memória](/book/05-memory-model)); por ora, observe apenas que `&` é "dar acesso de leitura" e `&mut` é "dar acesso de escrita".
+O `&` em `&Vector<i32>` significa "empréstimo" — como emprestar um livro. Um dono na heap passado **diretamente** (sem `&` no ponto de chamada) onde se espera um `&T` empresta um acesso compartilhado automaticamente. As regras de empréstimo têm um capítulo inteiro ([Modelo de memória](/book/05-memory-model)); por ora, observe apenas que `&` é "dar acesso de leitura" e `&mut` é "dar acesso de escrita".
 
 ## `if` é uma expressão
 
@@ -100,7 +100,7 @@ Toda a cadeia `if/else` é avaliada como uma das três strings, que fica associa
 
 ## `match`
 
-`match` é um switch sobre a **forma** de um valor — uma variante de enum, ou o `some`/`none` de um `?T`. Cada braço tem a forma `padrão => resultado`. `match` é onde os enums brilham:
+`match` compara um valor com um conjunto de padrões e escolhe o primeiro que casa — a **forma** de um valor (uma variante de enum, ou o `some`/`none` de um `?T`) ou um **valor** literal (um inteiro, string ou char). Cada braço tem a forma `padrão => resultado` e, como o `if`, um `match` é uma expressão: `=> v` **produz** `v` como o valor do braço. `match` é onde os enums brilham:
 
 ```glide
 enum HttpMethod {
@@ -120,12 +120,28 @@ fn allow_body(m: HttpMethod) -> bool {
 }
 ```
 
-- Cada braço tem a forma `Padrão => valor,` (separados por vírgula, valor simples — mesma regra de expressão que o `if`). Se um braço precisar de várias instruções, use um bloco que termina em `return`: `HttpMethod::Get => { do_thing(); return false; }`.
+- Cada braço tem a forma `Padrão => valor,` (separados por vírgula, valor simples — mesma regra de expressão que o `if`). Se um braço precisar de várias instruções, use um bloco que termina em `return`, que produz aquele valor: `HttpMethod::Get => { log("body?"); return false; }`.
 - `_` é o curinga — captura qualquer coisa que os braços anteriores não tenham tratado.
-- O compilador verifica se você cobriu **todas as variantes** do enum. Se você adicionar um `HttpMethod::Patch`, receberá um erro `non-exhaustive-match` até tratá-lo — o que captura uma classe real de bugs.
+- O compilador verifica se você cobriu **todas as variantes** do enum. Se você adicionar um `HttpMethod::Patch`, receberá um erro `match-not-exhaustive` até tratá-lo — o que captura uma classe real de bugs.
 
-> [!mistake] `match` é para enums e `?T`, não para inteiros
-> Você **não pode** fazer `match` em literais inteiros ou strings (`match n { 0 => ..., 1 => ... }` é um erro de parsing), e não há padrões de alternativas (`2 | 3`). Faça match em variantes de enum, `some(x)` / `none()`, e `_`. Para ramificar em um número ou comparação, use uma cadeia `if`/`else if`.
+Você também pode fazer `match` em **valores literais** — inteiros (incluindo negativos), strings e chars. Esses comparam por valor (strings byte a byte) e, como o compilador não consegue provar que você listou todos os números ou strings possíveis, um `match` literal **exige um braço `_`** para capturar o resto:
+
+```glide
+fn sign(n: i32) -> string {
+    return match n {
+        0  => "zero",
+        1  => "um",
+        -1 => "menos um",
+        _  => "algum outro número",
+    };
+}
+```
+
+> [!mistake] Um `match` literal precisa de um `_`, e não há padrões de alternativas
+> Omitir o curinga em um `match` literal é um erro `match-not-exhaustive` (`adicione um braço _ =>`) — o compilador não tem como saber que você cobriu todos os inteiros. Também ainda não há padrões de alternativas: `2 | 3 => ...` não faz parsing; dê a cada valor seu próprio braço, ou recorra a uma cadeia `if`/`else if` quando os casos forem intervalos ou comparações.
+
+> [!tip] `=> v` produz um valor, `return` sai da função
+> Dentro de um `match` usado como expressão, um `=> v` simples (ou um bloco que termina em `return v`) produz o valor **do braço** — ele flui para o que quer que o `match` esteja atribuído. Um `return` simples num braço é diferente: ele sai da **função inteira**. Então `let x = match n { 0 => 10, _ => { return 99; } };` associa `x = 10` quando `n` é `0`, mas quando `n` é qualquer outra coisa a função retorna `99` imediatamente e nunca alcança a linha seguinte.
 
 ## `if let`
 
@@ -135,7 +151,7 @@ Quando você só se importa com **um** caso de um `?T` ou `!T`, um `match` compl
 fn first_even(v: *Vector<i32>) -> ?i32 { /* ... */ }
 
 if let some(n) = first_even(nums) {
-    println!("found:", n);
+    println!("found: ${n}");
 } else {
     println!("none");
 }
@@ -143,7 +159,7 @@ if let some(n) = first_even(nums) {
 
 Funciona sobre option (`?T`) e result (`!T`) com os quatro construtores. `some(x)` e `ok(x)` executam o corpo quando há um valor e o associam como `x`; `none()` executa quando está vazio (sem associação), e `err(e)` executa em caso de falha e associa a mensagem como `e`.
 
-É puro açúcar sintático para o padrão `.has`/`.ok` + `.val`/`.err`: `if let some(x) = e { use(x); }` é exatamente `if e.has { let x = e.val; use(x); }`. Você pode encadeá-lo com `else` e `else if let`, e aninhar um dentro do outro.
+É puro açúcar sintático para um testa-e-desempacota: `if let some(x) = e { use(x); }` é exatamente `if e.is_some() { let x = e.unwrap(); use(x); }`. Você pode encadeá-lo com `else` e `else if let`, e aninhar um dentro do outro.
 
 ## Laços
 
@@ -178,6 +194,9 @@ for x in v {
 ```
 
 `break` sai do laço mais próximo; `continue` pula para a próxima iteração.
+
+> [!note] Há uma quarta forma de laço para canais: `while let`
+> `while let v = c.recv() { ... }` drena um canal até ele fechar, associando cada valor recebido como `v` e saindo de forma limpa quando o canal termina. É específico para concorrência, então tratamos disso em [Concorrência](/book/08-concurrency) — mencionado aqui só para que a palavra-chave não seja uma surpresa.
 
 > [!tip] Atribuição composta
 > O passo nesses laços é frequentemente uma atualização no lugar. Glide tem o conjunto completo de operadores de atribuição composta, então `i = i + 1` pode ser escrito como `i += 1`. Além de `+= -= *= /=`, você também tem `%= &= |= ^= <<= >>=` para os operadores de resto, bit a bit e deslocamento.
@@ -248,21 +267,20 @@ fn first_vowel(s: string) -> ?string {
     return none();
 }
 
-fn main() -> i32 {
+fn main() {
     let r: ?string = first_vowel("rhythm and blues");
-    if r.has {
-        println!("got:", r.val);
+    if r.is_some() {
+        println!("got: ${r.unwrap()}");
     } else {
         println!("no vowel");
     }
-    return 0;
 }
 ```
 
 Três coisas a observar:
 - `s.at(i)` retorna um caractere; `.to_int()` o amplia para um `i32` para que possamos compará-lo a códigos ASCII.
 - `is_vowel` retorna um `bool` e é chamada como qualquer outra função.
-- `first_vowel` retorna `?string` — às vezes tem um valor, às vezes é `none`. `.has` e `.val` são como você lê esse resultado.
+- `first_vowel` retorna `?string` — às vezes tem um valor, às vezes é `none`. `.is_some()` testa e `.unwrap()` extrai o valor (ele entraria em pânico se não houvesse nenhum, mas só o chamamos dentro do ramo `is_some`).
 
 > [!try]
 > Modifique `first_vowel` para retornar o **índice** da primeira vogal em vez da substring (de modo que o tipo de retorno se torne `?i32`). Execute com algumas strings para confirmar.
@@ -272,4 +290,4 @@ Três coisas a observar:
 Você já tem funções, ramificações, laços e uma prévia de `?`. O próximo capítulo — [Erros como valores](/book/04-errors-as-values) — é o grande: como Glide lida com falhas sem exceções.
 
 > [!recap]
-> `fn nome(p: T) -> R { ... }`. Parâmetros e tipo de retorno são explícitos; `return` também. `if` e `match` são expressões — eles têm um valor, você pode colocá-los no lado direito de um `=`. Os braços de `match` devem cobrir todos os casos. Três formas de laço: `while`, `for` no estilo C e `for ... in`. O operador `?` retorna erros antecipadamente em funções que retornam `!T`.
+> `fn nome(p: T) -> R { ... }`. Parâmetros e tipo de retorno são explícitos; `return` também. `if` e `match` são expressões — eles têm um valor (`=> v` o produz), você pode colocá-los no lado direito de um `=`. `match` funciona em variantes de enum (verificadas exaustivamente) e em literais de int/string/char (que precisam de um braço `_`). Três formas de laço: `while`, `for` no estilo C e `for ... in`. O operador `?` retorna erros antecipadamente em funções que retornam `!T`.
