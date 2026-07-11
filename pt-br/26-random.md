@@ -6,6 +6,9 @@ Números pseudo-aleatórios baseados em **xorshift64\*** — rápidos, com perí
 
 Use seed determinística com [`Rng::with_seed`](#rngwith_seed) para execuções que possam ser repetidas, ou a partir do relógio monotônico com [`Rng::from_clock`](#rngfrom_clock) para "aleatório o suficiente".
 
+> [!warn]
+> `Rng` é um gerador *pseudo*-aleatório: seu fluxo é totalmente determinado pela seed e trivial de prever. Nunca o use para senhas, tokens de sessão, chaves ou nonces. Para aleatoriedade imprevisível, de nível de segurança, recorra ao CSPRNG do sistema operacional — `random_bytes` / `random_u64` em [Criptografia](/book/28-cryptography).
+
 ## Import
 
 ```glide
@@ -105,8 +108,8 @@ pub fn free(self: *Rng)
 
 Libera a alocação na heap do gerador. Como os construtores retornam um `*Rng` bruto, você é responsável pelo tempo de vida — `defer r.free();` logo após a construção é o padrão idiomático.
 
-> [!mistake]
-> Não declare `let r* = ...` em um `Rng` esperando liberação automática: os construtores retornam um `*Rng` bruto, que não é liberado automaticamente. Sempre emparelhe a construção com `defer r.free();`.
+> [!tip]
+> Duas formas de vinculação funcionam. Os exemplos aqui usam `let r: *Rng = …` — um ponteiro bruto que você possui, então emparelhe com `defer r.free();`. Glide também oferece uma vinculação *possuída*: `let r* = Rng::with_seed(42)` libera o gerador automaticamente ao fim do escopo, então você nunca escreve `free` à mão. Misturar as duas é seguro (o compilador ainda libera exatamente uma vez, sem liberação dupla), mas escolha uma — o `let r*` possuído é a opção livre de vazamentos mais curta.
 
 ## Sorteando valores
 
@@ -275,7 +278,7 @@ fn pick(r: *Rng, v: *Vector<i32>) -> i32 {
 fn main() -> i32 {
     let nums: *Vector<i32> = Vector::new();
     defer nums.free();
-    push_all!(nums, 10, 20, 30, 40, 50);
+    nums.push_all!(10, 20, 30, 40, 50);
 
     let r: *Rng = Rng::with_seed(99);
     defer r.free();
@@ -350,9 +353,10 @@ fn main() -> i32 {
 ```
 
 > [!note]
-> Esses bytes *não* são criptograficamente seguros. xorshift64\* é para simulações e testes — nunca para chaves, tokens ou nonces.
+> Esses bytes *não* são criptograficamente seguros. xorshift64\* é para simulações e testes — nunca para chaves, tokens ou nonces. Para bytes aleatórios seguros, use `random_bytes` do CSPRNG do sistema operacional em [Criptografia](/book/28-cryptography).
 
 ## Veja também
 
 - [`time`](time) — `now_ns()` é a função da qual `from_clock` extrai a seed.
+- [Criptografia](/book/28-cryptography) — para aleatoriedade de nível de segurança (`random_bytes`, `random_u64`), respaldada pelo CSPRNG do sistema operacional.
 - A referência de `vector` — `Vector::new`, `push`, `get`, `set`, `len` usados nas receitas acima.

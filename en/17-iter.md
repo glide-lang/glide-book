@@ -97,7 +97,7 @@ fn main() -> i32 {
     while true {
         match it.next() {
             some(x) => println!(x),
-            none()  => break,
+            none()  => { break; },
         }
     }
     return 0;
@@ -121,7 +121,7 @@ fn count_all<I: Iterator>(it: *I) -> i32 {
     while true {
         match it.next() {
             some(_) => { n = n + 1; },
-            none()  => break,
+            none()  => { break; },
         }
     }
     return n;
@@ -137,7 +137,7 @@ fn main() -> i32 {
 
 > [!mistake]
 > Write the bound as `<I: Iterator>`, not `<I: Iterator<Item = i32>>`. Glide
-> 0.4.1 does not parse an associated-type binding inside a generic bound; the
+> 0.9.2 does not parse an associated-type binding inside a generic bound; the
 > latter produces a cascade of parse errors. Inside the function, `it.next()`
 > yields the concrete element type once a concrete iterator is passed.
 
@@ -149,9 +149,12 @@ fn main() -> i32 {
 ## Transformers — return a new `*Vector<U>`
 
 Each transformer allocates and returns a brand-new vector that the caller owns.
-Bind the result with `let v* = ...` for scope-end auto-drop, **or** with an
-explicit raw `let v: *Vector<T> = ...` when you intend to pass it onward to
-another helper (see the mistake callout below).
+Bind the result with `let v* = ...` for scope-end auto-drop — no manual `free`.
+Handing that owned vector to one downstream helper **moves** it into the callee,
+which drops it for you, so a single-use pipeline stays leak-free on its own. Bind
+the *source* with a raw `let v: *Vector<T> = ...` only when several helpers must
+each read it: a raw `*Vector` is a reusable borrow, and you `defer v.free()` it
+yourself (see the mistake callout below).
 
 | Function | Signature | Result |
 | --- | --- | --- |
@@ -171,10 +174,10 @@ fn double(x: i32) -> i32 { return x * 2; }
 fn keep_pos(x: i32) -> bool { return x > 0; }
 
 fn main() -> i32 {
-    let v: *Vector<i32> = iter_range(0 - 3, 5);     // [-3,-2,-1,0,1,2,3,4]
-    let m: *Vector<i32> = iter_map(v, double);
-    let f: *Vector<i32> = iter_filter(m, keep_pos); // [2,4,6,8]
-    let total: i32 = iter_sum_int(f);               // 20
+    let v* = iter_range(0 - 3, 5);     // [-3,-2,-1,0,1,2,3,4]
+    let m* = iter_map(v, double);      // v moved in; m owns the result
+    let f* = iter_filter(m, keep_pos); // [2,4,6,8]
+    let total: i32 = iter_sum_int(f);  // 20
     println!(total);
     return 0;
 }
@@ -192,6 +195,7 @@ fn lt3(x: i32) -> bool { return x < 3; }
 
 fn main() -> i32 {
     let v: *Vector<i32> = iter_range(0, 6);   // [0,1,2,3,4,5]
+    defer v.free();                           // raw source, read four times
     let a* = iter_take(v, 3);                 // [0,1,2]
     let b* = iter_skip(v, 2);                 // [2,3,4,5]
     let c* = iter_take_while(v, lt3);         // [0,1,2]
@@ -232,9 +236,9 @@ fn main() -> i32 {
 ### Chaining transformers
 
 Transformers consume a `*Vector` and return a fresh one, so they chain by
-feeding each result into the next. When a result is **consumed by another
-helper**, bind it as a plain raw pointer (`let x: *Vector<i32> = ...`), then free
-each intermediate yourself:
+feeding each result into the next. Bind each stage with `let v* = ...`: handing
+that owned vector to the next helper **moves** it in, and the callee drops it, so
+no intermediate needs a manual `free`:
 
 ```glide
 import stdlib::iter::*;
@@ -243,26 +247,24 @@ fn double(x: i32) -> i32 { return x * 2; }
 fn is_even(x: i32) -> bool { return x % 2 == 0; }
 
 fn main() -> i32 {
-    let v: *Vector<i32> = iter_range(1, 7);            // [1,2,3,4,5,6]
-    let evens: *Vector<i32> = iter_filter(v, is_even); // [2,4,6]
-    let dbl: *Vector<i32> = iter_map(evens, double);   // [4,8,12]
-    let total: i32 = iter_sum_int(dbl);                // 24
+    let v* = iter_range(1, 7);            // [1,2,3,4,5,6]
+    let evens* = iter_filter(v, is_even); // [2,4,6]   (v moved in)
+    let dbl* = iter_map(evens, double);   // [4,8,12]  (evens moved in)
+    let total: i32 = iter_sum_int(dbl);   // 24        (dbl moved in)
     println!(total);
-    v.free();
-    evens.free();
-    dbl.free();
     return 0;
 }
 ```
 
 > [!mistake]
-> Binding a transformer result with `let f* = ...` makes it an **auto-drop**
-> value that cannot be moved into another function expecting a raw `*Vector`.
-> `let f* = iter_filter(m, keep_pos); iter_sum_int(f);` fails at `check` with
-> *"cannot move owned value `f` into `*T` parameter (auto-drop conflict)"*.
-> When the vector is consumed by a downstream helper, bind it as a plain raw
-> pointer: `let f: *Vector<i32> = iter_filter(...)`. Reserve `let v* = ...` for
-> the **terminal** vector you only `.len()`/iterate and never pass on.
+> An owned `let v* = ...` is **consumed** the moment you hand it to a helper: the
+> value moves into that call and can't be used again. So you can't feed the *same*
+> owned vector to two helpers — `let v* = iter_range(0, 6); iter_take(v, 3);
+> iter_skip(v, 2);` fails at `check` with *"value `v` was moved earlier in this
+> function"* on the second use. When several helpers must each read one vector,
+> bind it as a raw `let v: *Vector<i32> = ...` (a reusable borrow) and free it
+> yourself with `defer v.free()`. Reserve `let v* = ...` for a value that flows
+> through the pipeline exactly once.
 
 > [!tip]
 > Eager transformers allocate one vector per stage. For a long pipeline over a
@@ -292,6 +294,7 @@ fn is_pos(x: i32) -> bool { return x > 0; }
 
 fn main() -> i32 {
     let v: *Vector<i32> = iter_range(1, 5);   // [1,2,3,4]
+    defer v.free();                           // raw source, read five times
     let sum: i32 = iter_fold(v, 0, add);      // 10
     let n: i32 = iter_count(v);               // 4
     let anyNeg: bool = iter_any(v, is_neg);   // false
@@ -322,8 +325,8 @@ the element type `T`, so it can build a value of any shape. Here it folds a
 import stdlib::iter::*;
 
 fn join_csv(acc: string, x: i32) -> string {
-    if acc.len() == 0 { return format!("{}", x); }
-    return acc.concat(",").concat(format!("{}", x));
+    if acc.len() == 0 { return format!("${x}"); }
+    return acc.concat(",").concat(format!("${x}"));
 }
 
 fn main() -> i32 {
@@ -372,7 +375,7 @@ fn main() -> i32 {
 ```
 
 `iter_max_int` / `iter_min_int` return `?i32` precisely so the empty case has a
-representable answer; unwrap with `match`, `.has`/`.val`, or `??`.
+representable answer; unwrap with `match`, `.is_some()`/`.unwrap()`, or `??`.
 
 > [!note]
 > These are `i32`-only. For other element types, use `iter_fold` with your own
@@ -426,7 +429,7 @@ fn main() -> i32 {
 ```
 
 > [!tip]
-> Glide 0.4.1 accepts a unary-minus prefix, so `iter_range(-3, 5)` builds
+> Glide 0.9.2 accepts a unary-minus prefix, so `iter_range(-3, 5)` builds
 > `[-3..4]` directly. The `0 - n` form used in some examples above is equivalent
 > and still valid.
 
@@ -496,8 +499,11 @@ fn main() -> i32 {
 ## Ownership recap
 
 - Transformers and constructors **allocate** a new `*Vector` the caller owns.
-  Bind with `let v* = ...` to auto-free at scope end, or with a raw
-  `let v: *Vector<T> = ...` when you will hand it to another helper.
+  Bind with `let v* = ...` to auto-free at scope end. Handing that owned vector to
+  a helper **moves** it in, and the callee drops it — a once-through pipeline needs
+  no manual `free`.
+- Bind a raw `let v: *Vector<T> = ...` (a reusable borrow) only for a *source* that
+  several helpers each read; free it yourself with `defer v.free()`.
 - Reducers borrow their input and free nothing; the input vector remains valid.
 - `Vector::new()` produces a raw `*Vector`; pair it with `defer v.free()` (and
   use `push_all!`, which works on raw vectors) when you manage it manually.

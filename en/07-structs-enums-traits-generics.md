@@ -44,7 +44,7 @@ Want a function that takes a `User`? You could write a free function — but it'
 
 ```glide
 impl User {
-    fn display_name(self: User) -> string {
+    fn display_name(&self) -> string {
         if self.admin {
             return "@".concat(self.name).concat(" (admin)");
         }
@@ -61,8 +61,31 @@ fn main() -> i32 {
 
 A few things:
 - `impl User { ... }` opens a block of methods on `User`.
-- The first parameter is `self` — the receiver. Its type tells the compiler whether the method takes ownership (`self: User`), borrows shared (`self: &User`), or borrows mutably (`self: &mut User`).
+- The first parameter is the **receiver**, written Rust-style: `&self` borrows the value to *read* it (what `display_name` needs), `&mut self` borrows it to *mutate* it, and a bare `self` *takes ownership* (the value is moved in and dropped when the method ends). The older explicit spelling — `self: &User`, `self: &mut User`, `self: *User` — still compiles, but the short forms are the idiom.
 - At the call site, `u.display_name()` looks like an attribute access but actually invokes the method, passing `u` as `self`.
+
+### Mutating with `&mut self`
+
+Reading a field only needs `&self`. To *change* one, take `&mut self` — and the compiler makes you declare the binding `mut` at the call site, so mutation is never a surprise:
+
+```glide
+struct Counter { n: i32, }
+
+impl Counter {
+    fn get(&self) -> i32 { return self.n; }
+    fn bump(&mut self) { self.n = self.n + 1; }
+}
+
+fn main() -> i32 {
+    let mut c: Counter = Counter { n: 0 };   // `mut`: bump() takes &mut self
+    c.bump();
+    c.bump();
+    println!("count = ${c.get()}");          // count = 2
+    return 0;
+}
+```
+
+Drop the `mut` and calling `c.bump()` is a compile error (`assign-immutable`) — the fix is exactly the `let mut` the message tells you to add.
 
 ### Static / associated functions
 
@@ -99,6 +122,22 @@ impl Client {
 ```
 
 `Self` works in the return type, in struct literals (`Self { .. }`), in `Self::assoc` paths, in casts (`x as *Self`), and in receiver params (`self: *Self`). It's purely a convenience — `Client` and `Self` are interchangeable inside the block — but it keeps methods readable and survives a rename of the type.
+
+### Field shorthand
+
+When a field is set from a variable of the **same name**, drop the `field: field` repetition — `Self { x, y }` is exactly `Self { x: x, y: y }`:
+
+```glide
+struct Point { x: i32, y: i32 }
+
+impl Point {
+    fn new(x: i32, y: i32) -> Self {
+        return Self { x, y };            // same as Self { x: x, y: y }
+    }
+}
+```
+
+The shorthand works in any struct literal, not just `Self`.
 
 ## Field privacy
 
@@ -193,7 +232,7 @@ A **trait** is a contract: "any type that has these methods can be used here." Y
 
 ```glide
 trait Greetable {
-    fn greet(self: &Self) -> string;
+    fn greet(&self) -> string;
 }
 ```
 
@@ -201,7 +240,7 @@ trait Greetable {
 
 ```glide
 impl Greetable for User {
-    fn greet(self: &User) -> string {
+    fn greet(&self) -> string {
         return "hello, ".concat(self.name);
     }
 }
@@ -220,7 +259,7 @@ The same trait can be implemented for **multiple types** independently:
 struct Dog { name: string, }
 
 impl Greetable for Dog {
-    fn greet(self: &Dog) -> string {
+    fn greet(&self) -> string {
         return "woof, ".concat(self.name);
     }
 }
@@ -234,9 +273,9 @@ A trait can provide a default implementation that types inherit unless they over
 
 ```glide
 trait Greetable {
-    fn name(self: &Self) -> string;
+    fn name(&self) -> string;
 
-    fn greet(self: &Self) -> string {
+    fn greet(&self) -> string {
         return "hello, ".concat(self.name());
     }
 }
@@ -249,41 +288,49 @@ Now any type that implements `name()` automatically gets `greet()` for free.
 Once `Greetable` exists, you can write a function that works on *any* type that implements it:
 
 ```glide
-fn say_hi<T: Greetable>(thing: &T) {
+fn say_hi<T: Greetable>(thing: T) {
     println!(thing.greet());
 }
 
 fn main() -> i32 {
-    let u: User = User::new(1, "alice");
-    let d: Dog  = Dog  { name: "rex" };
-    say_hi(&u);    // hello, alice
-    say_hi(&d);    // woof, rex
+    say_hi(User::new(1, "alice"));   // hello, alice
+    say_hi(Dog { name: "rex" });     // woof, rex
     return 0;
 }
 ```
 
 Read `<T: Greetable>` as "T is any type, with the constraint that it implements Greetable." The compiler generates a specialized version for each concrete type at compile time — same machinery as Rust's monomorphization, or C++ templates.
 
+For a single bound you can drop the named type parameter entirely and write **`impl Trait`** in the argument list — it's exact sugar for `<T: Greetable>`:
+
+```glide
+fn say_hi(thing: impl Greetable) {   // identical to <T: Greetable>(thing: T)
+    println!(thing.greet());
+}
+```
+
+Reach back for the `<T: ...>` spelling when you need to *name* the type — say, two parameters that must be the *same* `T`, or a `T` in the return type.
+
 > [!tip] Coming from Python's duck-typing
 > Python lets you call `thing.greet()` on anything that happens to have a `greet` method. Glide makes the contract explicit (`<T: Greetable>`), so the compiler can verify *before the program runs* that every type passed in really does have a working `greet`. Slightly more typing for you, way less runtime surprises.
 
 ### Dynamic dispatch with `*dyn Trait`
 
-Sometimes you want a runtime collection of mixed types — say, a `Vector` of "any Greetable, doesn't matter which." For that, use `*dyn Trait`. You cast a **heap pointer** (`*User`, `*Dog`) — not a borrow — to the trait type:
+Sometimes you want a runtime collection of mixed types — say, a `Vector` of "any Greetable, doesn't matter which." For that, use `*dyn Trait`. You store a **heap pointer** (`*User`, `*Dog`) — not a borrow — and it coerces to the trait type:
 
 ```glide
 let things: *Vector<*dyn Greetable> = Vector::new();
-let u: *User = new User { id: 1, name: "alice", admin: false };
-let d: *Dog  = new Dog  { name: "rex" };
-things.push(u as *dyn Greetable);
-things.push(d as *dyn Greetable);
+let u: *User = User { id: 1, name: "alice", admin: false };
+let d: *Dog  = Dog  { name: "rex" };
+things.push(u);   // *User coerces to *dyn Greetable automatically
+things.push(d);   // (an explicit `u as *dyn Greetable` cast also works)
 
 for t in things {
     println!(t.greet());
 }
 ```
 
-`*dyn Greetable` is a pair of pointers under the hood (one to the data, one to the type's method table). The cost: a method call goes through a lookup at runtime. The win: a single collection can hold heterogeneous types. (`new T { ... }` allocates a raw heap pointer — see [the memory model](/book/05-memory-model) — which is what you store in a long-lived collection.)
+`*dyn Greetable` is a pair of pointers under the hood (one to the data, one to the type's method table). The cost: a method call goes through a lookup at runtime. The win: a single collection can hold heterogeneous types. (Binding a struct literal to a `*T` — `let u: *User = User { ... }` — heap-allocates it and hands you an owned pointer; see [the memory model](/book/05-memory-model). That pointer is what you store in a long-lived collection.)
 
 > [!mistake] Default to `<T: Trait>`, reach for `*dyn Trait` only when needed
 > Generic functions are faster (no runtime lookup) and the compiler optimizes harder. Use `*dyn Trait` when you genuinely need a heterogeneous collection — not as a habit.
@@ -319,10 +366,10 @@ You'll often want to constrain the type parameter — "any T, **as long as** it 
 
 ```glide
 trait Measured {
-    fn size(self: &Self) -> i32;
+    fn size(&self) -> i32;
 }
 
-fn largest<T: Measured>(items: &*Vector<*T>) -> *T {
+fn largest<T: Measured>(items: *Vector<*T>) -> *T {
     let mut best: *T = items.get(0);
     for x in items {
         if x.size() > best.size() { best = x; }   // .size() is allowed by the bound
@@ -336,15 +383,111 @@ fn largest<T: Measured>(items: &*Vector<*T>) -> *T {
 You can require multiple traits with `+`:
 
 ```glide
-trait Named { fn label(self: &Self) -> string; }
+trait Named { fn label(&self) -> string; }
 
 fn announce<T: Measured + Named>(item: *T) {
     println!(item.label(), "has size", item.size());   // both bounds in play
 }
 ```
 
+Bounds aren't only for functions. A `struct Sorted<T: Ord>` or an `impl<T: Ord> Sorted<T>` block carries the same constraint, and it's **enforced**: try to build a `Sorted<Plain>` where `Plain` has no ordering and the compiler rejects it (`unsatisfied-bound`) at the point you name the type.
+
 > [!note] The built-in numeric types don't need a bound
 > `i32`, `f64`, etc. support `<`, `>`, `==` directly, so you compare them with operators — no trait involved. Bounds come into play when you write generic code over *your own* types and need to guarantee they provide some behaviour.
+
+## Operator overloading
+
+The `<`, `+`, `==` operators above weren't magic reserved for numbers — you can make your *own* types respond to them. An operator just dispatches to a method by name.
+
+### `==` and `!=` compare values
+
+Equality works out of the box, comparing **values** field by field — no method to write:
+
+```glide
+struct Point { x: i32, y: i32 }
+
+fn main() -> i32 {
+    let a: Point = Point { x: 1, y: 2 };
+    let b: Point = Point { x: 1, y: 2 };
+    if a == b { println!("points equal"); }   // true — same fields
+    return 0;
+}
+```
+
+Strings compare by their bytes (`"ab".concat("c") == "abc"` is `true`), tuples and nested structs recurse automatically. To *override* the default — say, to ignore a cache field — give the type an `eq` method:
+
+```glide
+struct Cached { id: i32, hits: i32 }
+
+impl Cached {
+    fn eq(self: Cached, o: Cached) -> bool {
+        return self.id == o.id;   // two Cached are "equal" if ids match, ignore hits
+    }
+}
+```
+
+`!=` is always the negation of `==`, so you never write it separately.
+
+### Ordering with `cmp`
+
+`<`, `<=`, `>`, `>=` on your type dispatch to a `cmp(self, other) -> i32` method that returns a negative / zero / positive number when `self` is less than / equal to / greater than `other` — the same shape as C's `strcmp`:
+
+```glide
+struct Money { cents: i64 }
+
+impl Money {
+    fn cmp(self: Money, o: Money) -> i32 { return (self.cents - o.cents) as i32; }
+}
+
+fn main() -> i32 {
+    let a: Money = Money { cents: 150 };
+    let b: Money = Money { cents: 99 };
+    if a > b { println!("a is more"); }   // a.cmp(b) > 0
+    return 0;
+}
+```
+
+### Arithmetic with `add`, `sub`, `mul`, `div`, `rem`
+
+`+ - * / %` map to methods of those names, each returning the result value:
+
+```glide
+impl Money {
+    fn add(self: Money, o: Money) -> Money { return Money { cents: self.cents + o.cents }; }
+}
+
+// let total: Money = a + b;   // a.add(b)
+```
+
+A type without the needed method gets a clear compile error telling you which one to implement — you never silently get a wrong answer.
+
+### Marker traits for generic bounds
+
+Defining `eq`/`cmp`/`add` is enough to *use* the operators on a concrete type. To bound **generic** code on the capability — "any `T` I can order" — implement the matching marker trait: `Eq`, `Ord`, `Add`, `Sub`, `Mul`, `Div`, `Rem`. They use a fixed receiver shape (`self`, and `other: *Self`):
+
+```glide
+struct Version { major: i32, minor: i32 }
+
+impl Ord for Version {
+    fn cmp(self, other: *Self) -> i32 {
+        if self.major != other.major { return self.major - other.major; }
+        return self.minor - other.minor;
+    }
+}
+
+fn max<T: Ord>(a: T, b: T) -> T {
+    if a > b { return a; }
+    return b;
+}
+
+fn main() -> i32 {
+    let m: Version = max(Version { major: 1, minor: 4 }, Version { major: 1, minor: 9 });
+    println!("newest = ${m.major}.${m.minor}");   // newest = 1.9
+    return 0;
+}
+```
+
+Now `max` works on `Version` — and on any other type that implements `Ord`.
 
 ## Putting it all together
 
@@ -352,25 +495,25 @@ A worked example — a tiny "shape" library tying every concept together:
 
 ```glide title="shapes.glide"
 trait Area {
-    fn area(self: &Self) -> f64;
+    fn area(&self) -> f64;
 }
 
 struct Circle { radius: f64, }
 struct Square { side: f64, }
 
 impl Area for Circle {
-    fn area(self: &Circle) -> f64 {
+    fn area(&self) -> f64 {
         return 3.14159 * self.radius * self.radius;
     }
 }
 
 impl Area for Square {
-    fn area(self: &Square) -> f64 {
+    fn area(&self) -> f64 {
         return self.side * self.side;
     }
 }
 
-fn total_area<T: Area>(shapes: &*Vector<*T>) -> f64 {
+fn total_area<T: Area>(shapes: *Vector<*T>) -> f64 {
     let mut sum: f64 = 0.0;
     for s in shapes { sum = sum + s.area(); }
     return sum;
@@ -380,7 +523,7 @@ fn main() -> i32 {
     let circles: *Vector<*Circle> = Vector::new();
     circles.push(&Circle { radius: 1.0 });
     circles.push(&Circle { radius: 2.0 });
-    println!("circles total:", total_area(&circles));
+    println!("circles total: ${total_area(circles)}");   // circles total: 15.708
     return 0;
 }
 ```
@@ -389,7 +532,7 @@ Six concepts: `trait`, `struct`, `impl`, `for`, generic function with a trait bo
 
 ## Where to next
 
-You can model data with structs and enums, share behaviour with traits, and write reusable functions with generics. The next chapter — [Concurrency](/book/07-concurrency) — covers how to make multiple things happen at once.
+You can model data with structs and enums, share behaviour with traits, and write reusable functions with generics. The next chapter — [Concurrency](/book/08-concurrency) — covers how to make multiple things happen at once.
 
 > [!recap]
-> **Structs** are records of named fields. **`impl`** attaches methods. **Enums** are "exactly one of these variants," each variant can carry its own data, and `match` enforces handling every variant. **Traits** define shared behaviour; types `impl Trait for MyType` to opt in. **Generics** (`<T: Trait>`) let you write code that works on any type satisfying a contract — checked at compile time, zero runtime cost.
+> **Structs** are records of named fields. **`impl`** attaches methods, whose receiver is `&self` (read), `&mut self` (mutate, needs a `mut` binding), or `self` (take ownership). **Enums** are "exactly one of these variants," each variant can carry its own data, and `match` enforces handling every variant. **Traits** define shared behaviour; types `impl Trait for MyType` to opt in. **Operators** overload by method name — `eq` for `==`, `cmp` for ordering, `add`/`sub`/… for arithmetic — with `Eq`/`Ord`/`Add` marker traits to bound generics. **Generics** (`<T: Trait>`, or the `impl Trait` shorthand) let you write code that works on any type satisfying a contract — checked at compile time, zero runtime cost.

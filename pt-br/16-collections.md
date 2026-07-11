@@ -4,8 +4,9 @@
 
 A biblioteca padrão do Glide oferece dois contêineres associativos, ambos com chave `string`: um
 `HashMap<V>` genérico (endereçamento aberto, sondagem linear, redimensionamento automático com
-carga de 75%) e um `StringSet` construído sobre ele. Os dois podem ser alocados no heap ou em
-arena e são donos dos seus buffers de slots; combine toda construção com `defer x.free()`.
+carga de 75%) e um `StringSet` construído sobre ele. Os dois são donos dos seus buffers de slots,
+e um local é **de posse do seu binding e sofre auto-drop no fim do seu escopo** — você nunca chama
+`free()` você mesmo, e não há vazamento para se preocupar.
 
 ## Import
 
@@ -52,24 +53,24 @@ Os campos da struct são internos; interaja com o mapa por meio dos seus método
 | Método | Assinatura | Descrição |
 | --- | --- | --- |
 | `new` | `fn new() -> *HashMap<V>` | Mapa vazio **sem alocação**. O primeiro `insert` aloca a tabela. |
-| `free` | `fn free(self: *HashMap<V>)` | Libera os três buffers de slots e a struct. O ponteiro fica pendente após a chamada. Sem efeito em mapas alocados por arena. |
+| `free` | `fn free(self: *HashMap<V>)` | Libera os três buffers de slots e a struct. **Você raramente chama isto** — um mapa local sofre auto-drop no fim do escopo. Sem efeito em mapas alocados por arena. |
 
 ```glide
 import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
-
     m.insert("one", 1);
     println!("one ->", m.get("one"));   // 1
     return 0;
 }
 ```
 
-> [!tip]
-> Use `defer m.free();` logo após `HashMap::new()` para que o mapa seja liberado em todo caminho
-> de saída. Mapas alocados por arena ignoram `free()` porque a arena os recupera em bloco.
+> [!note]
+> O binding é dono do mapa, então ele se libera sozinho — buffers de slots e tudo — quando o escopo
+> termina: sem `defer`, sem `free()`. Escrever *através* do ponteiro (`m.insert(…)`) é permitido em
+> um `let` simples; apenas **reatribuir** o próprio binding (`m = HashMap::new()`) exige `let mut`.
+> Mapas alocados por arena ignoram `free()` porque a arena os recupera em bloco.
 
 ### Inserção e leitura
 
@@ -108,7 +109,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("hits", 5);
 
     println!("hits:", m.get_or("hits", 0));     // 5
@@ -125,7 +125,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
 
     let n = m.get_or("a", 0);          // 1
@@ -150,7 +149,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let counts: *HashMap<i32> = HashMap::new();
-    defer counts.free();
 
     let text: string = "the cat the dog the cat";
     let words: *Vector<string> = text.split(" ");
@@ -178,7 +176,7 @@ fn main() -> i32 {
 | `clear` | `fn clear(self: *HashMap<V>)` | Remove todas as entradas. A capacidade é preservada, portanto inserções subsequentes não realocam. |
 
 ```glide
-let m: *HashMap<i32> = HashMap::new();   defer m.free();
+let m: *HashMap<i32> = HashMap::new();
 m.cap();                 // 0  (sem alocação ainda)
 m.insert("a", 1);
 m.cap();                 // 8  (tamanho inicial da tabela)
@@ -199,7 +197,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
 
     println!("cap before insert:", m.cap());   // 0
     m.insert("a", 1);
@@ -239,7 +236,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
     m.insert("b", 2);
 
@@ -259,8 +255,10 @@ fn main() -> i32 {
 ```
 
 > [!note]
-> Cada par retornado por `entries()` é alocado no heap. Chamar `.free()` no Vector retornado
-> libera os slots, mas não as structs `Pair` — descarte-as explicitamente se necessário.
+> O `Vector` que `keys()`/`values()`/`entries()` retorna é seu e sofre auto-drop no fim do escopo —
+> sem `free()`. O detalhe é o `entries()`: cada `Pair` dentro dele é alocado separadamente no heap,
+> e o auto-drop libera os slots do Vector, mas **não** essas structs `Pair` — libere-as
+> explicitamente se o mapa for grande o bastante para importar.
 
 `keys()` e `values()` são emitidos na mesma ordem de slots, portanto um único loop por índice
 percorre os dois como pares correspondentes (desde que você não mute o mapa entre os snapshots):
@@ -270,7 +268,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
     m.insert("b", 2);
     m.insert("c", 3);
@@ -292,7 +289,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
     m.insert("b", 2);
     m.insert("c", 3);
@@ -326,12 +322,10 @@ fn square(x: i32) -> i32 { return x * x; }
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 2);
     m.insert("b", 3);
 
     let m2: *HashMap<i32> = m.map_values(square);
-    defer m2.free();
     println!("b squared:", m2.get("b"));   // 9
     return 0;
 }
@@ -344,16 +338,14 @@ contagens em um mapa de rótulos, deixando o original intacto:
 ```glide
 import stdlib::hashmap::*;
 
-fn label(x: i32) -> string { return format!("v={}", x); }
+fn label(x: i32) -> string { return format!("v=${x}"); }
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 10);
     m.insert("b", 20);
 
     let labels: *HashMap<string> = m.map_values(label);
-    defer labels.free();
 
     println!(labels.get("a"));   // v=10
     println!(labels.get("b"));   // v=20
@@ -373,14 +365,14 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let groups: *HashMap<*Vector<string>> = HashMap::new();
-    defer groups.free();
 
     let words: *Vector<string> = "apple ant bee bird cat".split(" ");
     for let i: i32 = 0; i < words.len(); i++ {
         let w: string = words.get(i);
         let key: string = w.substring(0, 1);   // agrupa pela primeira letra
         if !groups.contains(key) {
-            groups.insert(key, Vector::new());
+            let empty: *Vector<string> = Vector::new();
+            groups.insert(key, empty);
         }
         let bucket: *Vector<string> = groups.get(key);
         bucket.push(w);
@@ -398,9 +390,12 @@ fn main() -> i32 {
 
 > [!note]
 > `groups.get(key)` retorna o **mesmo** ponteiro de Vector armazenado no slot, não uma cópia —
-> empurrar elementos nele muta o bucket no lugar. Os Vectors de bucket são de posse do seu código,
-> não do mapa: `groups.free()` libera a tabela, mas você deve liberar cada bucket separadamente se
-> precisar.
+> empurrar elementos nele muta o bucket no lugar. Note que o bucket é construído por um local
+> anotado (`let empty: *Vector<string> = Vector::new();`) em vez de um `groups.insert(key,
+> Vector::new())` inline: um `Vector::new()` isolado em posição de argumento não tem tipo de
+> elemento para inferir. O auto-drop recupera `groups` (a tabela) no fim do escopo, mas **não**
+> alcança os valores do mapa — os Vectors de bucket são seus, então libere cada um à mão se um mapa
+> de vida longa tornar isso relevante.
 
 ---
 
@@ -423,14 +418,13 @@ pub struct StringSet {
 | `remove` | `fn remove(self: *StringSet, k: string) -> bool` | Remove `k`; retorna `true` quando estava presente. |
 | `len` | `fn len(self: *StringSet) -> i32` | Número de chaves atualmente contidas. |
 | `clear` | `fn clear(self: *StringSet)` | Remove todas as chaves preservando a alocação do mapa interno. |
-| `free` | `fn free(self: *StringSet)` | Libera o mapa interno e a struct do set. Use com `defer`. |
+| `free` | `fn free(self: *StringSet)` | Libera o mapa interno e a struct do set. **Raramente necessário** — um set local sofre auto-drop no fim do escopo. |
 
 ```glide
 import stdlib::set::*;
 
 fn main() -> i32 {
     let s: *StringSet = StringSet::new();
-    defer s.free();
 
     let added: bool = s.insert("apple");   // true
     let again: bool = s.insert("apple");   // false (já presente)
@@ -459,10 +453,9 @@ import stdlib::set::*;
 
 fn main() -> i32 {
     let seen: *StringSet = StringSet::new();
-    defer seen.free();
 
     let words: *Vector<string> = "the cat the dog the cat".split(" ");
-    let unique: i32 = 0;
+    let mut unique: i32 = 0;
     for let i: i32 = 0; i < words.len(); i++ {
         if seen.insert(words.get(i)) { unique = unique + 1; }
     }
@@ -479,15 +472,12 @@ import stdlib::set::*;
 
 fn main() -> i32 {
     let a: *StringSet = StringSet::new();
-    defer a.free();
     let b: *StringSet = StringSet::new();
-    defer b.free();
 
     a.insert("x"); a.insert("y"); a.insert("z");
     b.insert("y"); b.insert("z"); b.insert("w");
 
     let common: *StringSet = StringSet::new();
-    defer common.free();
 
     let items: *Vector<string> = "x y z".split(" ");
     for let i: i32 = 0; i < items.len(); i++ {
@@ -536,12 +526,17 @@ p.second;    // "answer"
 ## Notas de tempo de vida e alocação
 
 > [!tip]
-> Ambos os contêineres podem ser **alocados em arena** quando a arena palloc ativa estiver
-> configurada (o caminho LSP). Nesse modo, `free()` não tem efeito e a arena recupera tudo em
-> bloco. No caminho normal com libc, `free()` chama `free` em cada buffer de slots mais a struct —
-> portanto use sempre `defer x.free()`.
+> Um `HashMap`/`StringSet` local sofre auto-drop no fim do seu escopo — o compilador insere o
+> `free()` para você em todo caminho de saída, então você nunca escreve `defer x.free()`. A única
+> coisa que o auto-drop não enxerga é heap que você possui *através* de um mapa: os Vectors de
+> bucket de um `HashMap<*Vector<T>>` e as structs `Pair` de `entries()` são seus para liberar à
+> mão. Ambos os contêineres também podem ser **alocados em arena** quando a arena palloc ativa
+> estiver configurada (o caminho LSP); nesse modo, `free()` não tem efeito e a arena recupera tudo
+> em bloco.
 
 > [!mistake]
 > `clear()` preserva a capacidade; `free()` a libera e invalida o ponteiro. Use `clear()` para
-> reutilizar um mapa, e `free()` somente quando você não precisar mais dele. Nunca acesse um
-> ponteiro após `free()`.
+> reutilizar um mapa dentro do escopo — você não precisa de `free()` para limpeza, o auto-drop
+> cuida disso. Chamar `free()` explicitamente não é um double-free (o compilador suprime o próprio
+> auto-free assim que vê o seu), mas após qualquer `free()` o ponteiro fica pendente — nunca o
+> acesse de novo.

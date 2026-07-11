@@ -63,12 +63,12 @@ fn main() -> !i32 {
     p.add_bool("verbose", "v", false, "extra output");
 
     let r: !i32 = p.parse_argv();
-    if !r.ok { eprintln("error: ".concat(r.err)); return ok(2); }
+    if r.is_err() { eprintln("error: ".concat(r.unwrap_err())); return ok(2); }
     if p.help_requested() { p.print_help(); return ok(0); }
 
     let who: string = p.get_string("name");
     let n: i32 = p.get_int("count");
-    for let i: i32 = 0; i < n; i++ { println!("hello,", who); }
+    for let i: i32 = 0; i < n; i++ { println!("hello, ${who}!"); }
     return ok(0);
 }
 ```
@@ -192,11 +192,11 @@ pub fn parse_argv(self: *ArgParser) -> !i32
 Parses the process's argv starting at index 1 (index 0, the program path, is
 skipped). Returns `ok(0)` on success or `err(message)` on the first malformed
 token (unknown flag, missing value, bad int/bool). Read the message via
-`.err`.
+`.unwrap_err()`.
 
 ```glide
 let r: !i32 = p.parse_argv();
-if !r.ok { eprintln("error: ".concat(r.err)); return 2; }
+if r.is_err() { eprintln("error: ".concat(r.unwrap_err())); return 2; }
 ```
 
 #### `parse_tokens`
@@ -214,7 +214,7 @@ toks.push_all!("--name=alice", "--count", "3", "-v", "file.txt");
 p.parse_tokens(toks)?;
 ```
 
-Error messages you can match against (all surface via `.err`):
+Error messages you can match against (all surface via `.unwrap_err()`):
 
 | Condition | Message |
 | --- | --- |
@@ -225,9 +225,11 @@ Error messages you can match against (all surface via `.err`):
 | non-bool for a bool flag (via `=`) | `flag --<name> expects a bool, got: <val>` |
 
 > [!mistake]
-> The doc-comment examples in older sources show `r.msg`. The actual `!T`
-> error field is **`.err`** (and the success/value fields are `.ok` / `.val`).
-> Use `if !r.ok { ... r.err ... }` or propagate with `?`.
+> Older doc-comments in the source still show `r.msg` / `r.ok` — those are
+> outdated. On 0.9.2 use the Result **methods**: `r.is_ok()` / `r.is_err()`,
+> `r.unwrap()` for the value, and `r.unwrap_err()` for the message. The bare
+> `.ok` / `.err` / `.val` fields are deprecated and now warn. Or just
+> propagate the error upward with `?`.
 
 ### Reading values
 
@@ -244,7 +246,7 @@ let n: i32 = p.get_int("count");
 if p.get_bool("verbose") { eprintln("verbose mode on"); }
 
 let files: *Vector<string> = p.positional();
-for let i: i32 = 0; i < files.len(); i++ { println!("file:", files.get(i)); }
+for let i: i32 = 0; i < files.len(); i++ { println!("file: ${files.get(i)}"); }
 ```
 
 > [!mistake]
@@ -276,14 +278,16 @@ fn main() -> i32 {
     toks.push_all!("-v", "--scale=2", "-3", "--", "--scale", "literal");
 
     let r: !i32 = p.parse_tokens(toks);
-    if !r.ok { eprintln(r.err); return 2; }
+    if r.is_err() { eprintln(r.unwrap_err()); return 2; }
 
-    println!("verbose:", format!("{}", p.get_bool("verbose")));   // true
-    println!("scale:", format!("{}", p.get_int("scale")));        // 2
+    let verbose: bool = p.get_bool("verbose");
+    let scale: i32 = p.get_int("scale");
+    println!("verbose: ${verbose}");   // true
+    println!("scale: ${scale}");       // 2
 
     let pos: *Vector<string> = p.positional();
     for let i: i32 = 0; i < pos.len(); i++ {
-        println!("positional:", pos.get(i));   // -3, --scale, literal
+        println!("positional: ${pos.get(i)}");   // -3, --scale, literal
     }
     return 0;
 }
@@ -358,16 +362,16 @@ fn main() -> !i32 {
     p.add_bool("color", "", true, "colorized output (--color turns it off)");
 
     let r: !i32 = p.parse_argv();
-    if !r.ok { eprintln("error: ".concat(r.err)); return ok(2); }
+    if r.is_err() { eprintln("error: ".concat(r.unwrap_err())); return ok(2); }
     if p.help_requested() { p.print_help(); return ok(0); }
 
     let target: string = p.get_string("target");
     let jobs: i32 = p.get_int("jobs");
     let release: bool = p.get_bool("release");
 
-    let mode: string = "debug";
+    let mut mode: string = "debug";
     if release { mode = "release"; }
-    eprintln(format!("building {} ({}) with {} jobs", target, mode, jobs));
+    eprintln("building ${target} (${mode}) with ${jobs} jobs");
 
     // Spinner around the work. On a TTY this animates; piped, it degrades
     // to plain status lines.
@@ -380,7 +384,7 @@ fn main() -> !i32 {
     // Trailing positionals (after flags, or after a `--`).
     let extra: *Vector<string> = p.positional();
     for let i: i32 = 0; i < extra.len(); i++ {
-        println!("extra:", extra.get(i));
+        println!("extra: ${extra.get(i)}");
     }
     return ok(0);
 }
@@ -408,9 +412,10 @@ fn run_add(rest: *Vector<string>) -> !i32 {
     defer p.free();
     p.add_bool("all", "a", false, "stage everything");
     p.parse_tokens(rest)?;
-    println!("add all =", format!("{}", p.get_bool("all")));
+    let all: bool = p.get_bool("all");
+    println!("add all = ${all}");
     let files: *Vector<string> = p.positional();
-    for let i: i32 = 0; i < files.len(); i++ { println!("stage:", files.get(i)); }
+    for let i: i32 = 0; i < files.len(); i++ { println!("stage: ${files.get(i)}"); }
     return ok(0);
 }
 

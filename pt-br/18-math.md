@@ -172,7 +172,7 @@ Como as funções float fazem binding diretamente para `libm`, entradas fora do 
 - `sqrt(-1.0)`, `log(-1.0)`, `pow(-1.0, 0.5)` → `NaN`.
 - `log(0.0)` → `-inf`; `pow(0.0, -1.0)` → `+inf`.
 - Um `NaN` é **não-ordenado**: toda comparação contra ele (`==`, `<`, `>`) resulta em `false`, incluindo `nan == nan`. Detecte-o com o truque da auto-desigualdade `x != x`.
-- `NaN` se propaga pela aritmética e pelas funções `min_f64`/`max_f64`/`clamp_f64` (que usam comparações simples com `<`/`>`, de modo que um operando `NaN` pode passar inalterado).
+- `NaN` se propaga pela aritmética; com `min_f64`/`max_f64`/`clamp_f64`, um operando `NaN` só passa adiante quando ocupa a posição para a qual a comparação `<`/`>` cai por padrão. Como `nan < 1.0` é `false`, `min_f64(nan, 1.0)` retorna `1.0` (o segundo argumento), enquanto `min_f64(1.0, nan)` retorna `NaN`.
 
 ```glide
 import stdlib::math::*;
@@ -184,7 +184,7 @@ fn main() -> i32 {
     println!("nan", nan);
     println!("neginf", neginf);
     println!("is_nan", is_nan);
-    println!("min-with-nan", min_f64(nan, 1.0));  // NaN se propaga
+    println!("min-with-nan", min_f64(1.0, nan));  // NaN se propaga (nan no slot b)
     return 0;
 }
 ```
@@ -372,5 +372,5 @@ fn main() -> i32 {
 
 ## Veja também
 
-- [`stdlib::random`](14-random.md) — geração de números aleatórios, frequentemente restringida com `clamp_int`/`clamp_f64`.
+- [`stdlib::random`](/book/26-random) — geração de números aleatórios, frequentemente restringida com `clamp_int`/`clamp_f64`.
 - O capítulo de tipos numéricos do livro para literais `i32`/`f64`, casts (`as`) e semântica de transbordamento de inteiros.

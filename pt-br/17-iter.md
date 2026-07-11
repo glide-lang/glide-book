@@ -97,7 +97,7 @@ fn main() -> i32 {
     while true {
         match it.next() {
             some(x) => println!(x),
-            none()  => break,
+            none()  => { break; },
         }
     }
     return 0;
@@ -122,7 +122,7 @@ fn count_all<I: Iterator>(it: *I) -> i32 {
     while true {
         match it.next() {
             some(_) => { n = n + 1; },
-            none()  => break,
+            none()  => { break; },
         }
     }
     return n;
@@ -138,7 +138,7 @@ fn main() -> i32 {
 
 > [!mistake]
 > Escreva o bound como `<I: Iterator>`, não `<I: Iterator<Item = i32>>`. Glide
-> 0.4.1 não analisa uma binding de tipo associado dentro de um bound genérico; a
+> 0.9.2 não analisa uma binding de tipo associado dentro de um bound genérico; a
 > segunda forma gera uma cascata de erros de parse. Dentro da função, `it.next()`
 > produz o tipo de elemento concreto assim que um iterador concreto for passado.
 
@@ -151,8 +151,12 @@ fn main() -> i32 {
 
 Cada transformador aloca e retorna um vetor completamente novo que pertence ao
 chamador. Faça o binding do resultado com `let v* = ...` para liberação automática
-ao fim do escopo, **ou** com um `let v: *Vector<T> = ...` de ponteiro bruto quando
-pretender passá-lo a outro auxiliar (veja o callout de erro abaixo).
+ao fim do escopo — sem `free` manual. Entregar esse vetor de posse a um auxiliar
+subsequente o **move** para dentro da chamada, que o libera para você, então um
+pipeline de uso único fica livre de vazamentos por conta própria. Faça o binding
+da *origem* com um `let v: *Vector<T> = ...` bruto apenas quando vários auxiliares
+precisarem lê-la: um `*Vector` bruto é um empréstimo reutilizável, e você o libera
+você mesmo com `defer v.free()` (veja o callout de erro abaixo).
 
 | Função | Assinatura | Resultado |
 | --- | --- | --- |
@@ -172,10 +176,10 @@ fn double(x: i32) -> i32 { return x * 2; }
 fn keep_pos(x: i32) -> bool { return x > 0; }
 
 fn main() -> i32 {
-    let v: *Vector<i32> = iter_range(0 - 3, 5);     // [-3,-2,-1,0,1,2,3,4]
-    let m: *Vector<i32> = iter_map(v, double);
-    let f: *Vector<i32> = iter_filter(m, keep_pos); // [2,4,6,8]
-    let total: i32 = iter_sum_int(f);               // 20
+    let v* = iter_range(0 - 3, 5);     // [-3,-2,-1,0,1,2,3,4]
+    let m* = iter_map(v, double);      // v movido para dentro; m é dono do resultado
+    let f* = iter_filter(m, keep_pos); // [2,4,6,8]
+    let total: i32 = iter_sum_int(f);  // 20
     println!(total);
     return 0;
 }
@@ -193,6 +197,7 @@ fn lt3(x: i32) -> bool { return x < 3; }
 
 fn main() -> i32 {
     let v: *Vector<i32> = iter_range(0, 6);   // [0,1,2,3,4,5]
+    defer v.free();                           // origem bruta, lida quatro vezes
     let a* = iter_take(v, 3);                 // [0,1,2]
     let b* = iter_skip(v, 2);                 // [2,3,4,5]
     let c* = iter_take_while(v, lt3);         // [0,1,2]
@@ -234,9 +239,10 @@ fn main() -> i32 {
 ### Encadeando transformadores
 
 Os transformadores consomem um `*Vector` e retornam um novo, de modo que podem
-ser encadeados alimentando cada resultado no seguinte. Quando um resultado é
-**consumido por outro auxiliar**, faça o binding como um ponteiro bruto simples
-(`let x: *Vector<i32> = ...`) e libere cada intermediário você mesmo:
+ser encadeados alimentando cada resultado no seguinte. Faça o binding de cada
+estágio com `let v* = ...`: entregar esse vetor de posse ao auxiliar seguinte o
+**move** para dentro, e o receptor o libera, então nenhum intermediário precisa
+de `free` manual:
 
 ```glide
 import stdlib::iter::*;
@@ -245,26 +251,25 @@ fn double(x: i32) -> i32 { return x * 2; }
 fn is_even(x: i32) -> bool { return x % 2 == 0; }
 
 fn main() -> i32 {
-    let v: *Vector<i32> = iter_range(1, 7);            // [1,2,3,4,5,6]
-    let evens: *Vector<i32> = iter_filter(v, is_even); // [2,4,6]
-    let dbl: *Vector<i32> = iter_map(evens, double);   // [4,8,12]
-    let total: i32 = iter_sum_int(dbl);                // 24
+    let v* = iter_range(1, 7);            // [1,2,3,4,5,6]
+    let evens* = iter_filter(v, is_even); // [2,4,6]   (v movido para dentro)
+    let dbl* = iter_map(evens, double);   // [4,8,12]  (evens movido para dentro)
+    let total: i32 = iter_sum_int(dbl);   // 24        (dbl movido para dentro)
     println!(total);
-    v.free();
-    evens.free();
-    dbl.free();
     return 0;
 }
 ```
 
 > [!mistake]
-> Fazer o binding de um resultado de transformador com `let f* = ...` o torna um
-> valor de **auto-drop** que não pode ser movido para outra função que espera um
-> `*Vector` bruto. `let f* = iter_filter(m, keep_pos); iter_sum_int(f);` falha no
-> `check` com *"cannot move owned value `f` into `*T` parameter (auto-drop conflict)"*.
-> Quando o vetor é consumido por um auxiliar subsequente, faça o binding como
-> ponteiro bruto: `let f: *Vector<i32> = iter_filter(...)`. Reserve `let v* = ...`
-> para o vetor **terminal** que você só vai `.len()`/iterar e nunca passar adiante.
+> Um `let v* = ...` de posse é **consumido** no instante em que você o entrega a um
+> auxiliar: o valor move para dentro daquela chamada e não pode ser usado de novo.
+> Portanto você não pode alimentar o *mesmo* vetor de posse a dois auxiliares —
+> `let v* = iter_range(0, 6); iter_take(v, 3); iter_skip(v, 2);` falha no `check`
+> com *"value `v` was moved earlier in this function"* no segundo uso. Quando vários
+> auxiliares precisam ler um mesmo vetor, faça o binding como
+> `let v: *Vector<i32> = ...` bruto (um empréstimo reutilizável) e libere-o você
+> mesmo com `defer v.free()`. Reserve `let v* = ...` para um valor que flui pelo
+> pipeline exatamente uma vez.
 
 > [!tip]
 > Transformadores ansiosos alocam um vetor por estágio. Para um pipeline longo
@@ -294,6 +299,7 @@ fn is_pos(x: i32) -> bool { return x > 0; }
 
 fn main() -> i32 {
     let v: *Vector<i32> = iter_range(1, 5);   // [1,2,3,4]
+    defer v.free();                           // origem bruta, lida cinco vezes
     let sum: i32 = iter_fold(v, 0, add);      // 10
     let n: i32 = iter_count(v);               // 4
     let anyNeg: bool = iter_any(v, is_neg);   // false
@@ -324,8 +330,8 @@ transforma um `Vector<i32>` em uma `string` separada por vírgulas:
 import stdlib::iter::*;
 
 fn join_csv(acc: string, x: i32) -> string {
-    if acc.len() == 0 { return format!("{}", x); }
-    return acc.concat(",").concat(format!("{}", x));
+    if acc.len() == 0 { return format!("${x}"); }
+    return acc.concat(",").concat(format!("${x}"));
 }
 
 fn main() -> i32 {
@@ -375,7 +381,7 @@ fn main() -> i32 {
 
 `iter_max_int` / `iter_min_int` retornam `?i32` precisamente para que o caso
 de vetor vazio tenha uma resposta representável; desembrulhe com `match`,
-`.has`/`.val` ou `??`.
+`.is_some()`/`.unwrap()` ou `??`.
 
 > [!note]
 > Estes são exclusivos para `i32`. Para outros tipos de elemento, use `iter_fold`
@@ -429,7 +435,7 @@ fn main() -> i32 {
 ```
 
 > [!tip]
-> Glide 0.4.1 aceita o prefixo de menos unário, então `iter_range(-3, 5)` constrói
+> Glide 0.9.2 aceita o prefixo de menos unário, então `iter_range(-3, 5)` constrói
 > `[-3..4]` diretamente. A forma `0 - n` usada em alguns exemplos acima é equivalente
 > e continua válida.
 
@@ -500,8 +506,12 @@ fn main() -> i32 {
 ## Recapitulando a posse
 
 - Transformadores e construtores **alocam** um novo `*Vector` de posse do chamador.
-  Faça o binding com `let v* = ...` para liberação automática ao fim do escopo,
-  ou com um `let v: *Vector<T> = ...` bruto quando for passá-lo a outro auxiliar.
+  Faça o binding com `let v* = ...` para liberação automática ao fim do escopo.
+  Entregar esse vetor de posse a um auxiliar o **move** para dentro, e o receptor
+  o libera — um pipeline de passagem única não precisa de `free` manual.
+- Faça o binding de um `let v: *Vector<T> = ...` bruto (um empréstimo reutilizável)
+  apenas para uma *origem* que vários auxiliares leem; libere-o você mesmo com
+  `defer v.free()`.
 - Redutores fazem empréstimo da entrada e não liberam nada; o vetor de entrada
   permanece válido.
 - `Vector::new()` produz um `*Vector` bruto; combine-o com `defer v.free()` (e

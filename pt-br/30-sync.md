@@ -476,4 +476,4 @@ Após `free()`, o ponteiro fica pendente — não o toque novamente.
 
 ## Veja também
 
-Canais e `spawn`/corrotinas (a unidade de concorrência que essas primitivas sincronizam, e a alternativa de passagem de mensagens ao estado compartilhado) são cobertos no livro da linguagem, não nesta referência da biblioteca padrão. Combine um `WaitGroup` com um canal para coletar resultados dos workers após `wait()`.
+Canais, `spawn`/corrotinas e o macro `select!` (a unidade de concorrência que essas primitivas sincronizam, e a alternativa de passagem de mensagens ao estado compartilhado) são cobertos no capítulo [Concorrência](/book/08-concurrency), não nesta referência da biblioteca padrão. Combine um `WaitGroup` com um canal para coletar resultados dos workers após `wait()`.

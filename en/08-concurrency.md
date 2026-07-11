@@ -26,7 +26,7 @@ fn main() -> i32 {
     spawn worker(1);
     spawn worker(2);
     spawn worker(3);
-    // wait for them somehow — see channels below
+    // wait for them somehow — see channels and WaitGroup below
     return 0;
 }
 ```
@@ -140,6 +140,33 @@ fn main() -> i32 {
 
 Three workers share the queue. The first to be free picks up the next job. Channel-based, no shared memory, no locks.
 
+## Waiting for spawned work: `WaitGroup`
+
+Channels let you *collect* results, but sometimes you just need to wait until a batch of coroutines has finished — no values to gather. `stdlib::sync::WaitGroup` is a counter for exactly that: `add(n)` before you spawn, each worker calls `done()` when it finishes, and the parent `wait()`s until the counter hits zero.
+
+```glide title="waitgroup.glide"
+import stdlib::sync::*;
+
+fn worker(id: i32, wg: *WaitGroup) {
+    defer wg.done();               // decrement on every exit path
+    println!("worker", id, "done");
+}
+
+fn main() -> i32 {
+    let wg: *WaitGroup = WaitGroup::new();
+    defer wg.free();
+
+    wg.add(3);                     // expect three done() calls
+    for w in 1..=3 { spawn worker(w, wg); }
+    wg.wait();                     // blocks until all three finish
+
+    println!("all workers finished");
+    return 0;
+}
+```
+
+Add the full count *before* spawning — calling `add` from a worker while the parent is already in `wait()` is a race. `defer wg.done()` guarantees the decrement fires on every return path.
+
 ## When you do need shared state
 
 Sometimes one piece of data really has to be touched by many coroutines — a counter, a cache, a registry. Use `stdlib::sync::Mutex<T>`:
@@ -163,6 +190,8 @@ fn main() -> i32 {
 ```
 
 `m.lock()` blocks until the mutex is free; `m.get()` / `m.set(v)` read and write the guarded value; `m.unlock()` releases it. Lock and unlock come in pairs — every `lock()` needs a matching `unlock()` on every path out. If you'd rather not track that by hand, `m.with(fn)` runs a function while holding the lock and unlocks for you.
+
+For a plain shared integer — a counter, a flag — `stdlib::sync::Atomic` is lighter than a mutex: `Atomic::new(0)`, then lock-free `.load()`, `.store(v)`, `.add(delta)` (returns the *prior* value), and `.cas(expected, desired)` for compare-and-swap.
 
 > [!mistake] Don't reach for `Mutex` reflexively
 > Locks are the right tool sometimes, but they're a frequent source of deadlocks and contention. Default to passing values through channels; reach for `Mutex` only when the data genuinely has to be shared by reference.
@@ -189,22 +218,22 @@ import stdlib::bytes::*;
 fn handle(c: *TcpStream) {
     defer c.close();
     let r: !*ByteBuffer = c.read(4096);
-    if !r.ok { return; }
-    let buf: *ByteBuffer = r.val;
-    c.write_buf(buf);        // echo the bytes straight back
-    buf.free();
+    if !r.is_ok() { return; }
+    let buf: *ByteBuffer = r.unwrap();
+    let _ = c.write_buf(buf);   // echo the bytes straight back
+    buf.free();                 // ByteBuffer is malloc-backed — free it explicitly
 }
 
 fn main() -> i32 {
     let r: !*TcpListener = TcpListener::bind(8080);
-    if !r.ok { return 1; }
-    let l: *TcpListener = r.val;
+    if !r.is_ok() { return 1; }
+    let l: *TcpListener = r.unwrap();
     defer l.close();
     println!("echo server on :8080");
     while true {
         let ac: !*TcpStream = l.accept();
-        if !ac.ok { continue; }
-        spawn handle(ac.val);     // each connection gets its own coroutine
+        if !ac.is_ok() { continue; }
+        spawn handle(ac.unwrap());     // each connection gets its own coroutine
     }
     return 0;
 }
@@ -217,7 +246,7 @@ Each incoming connection becomes its own coroutine — the runtime can handle hu
 
 ## Where to next
 
-You can spawn coroutines, wire them with channels, and time out cleanly with `select!`. The last chapter — [Modules and packages](/book/08-modules-and-packages) — covers how to organize multiple files into a project and pull in external code.
+You can spawn coroutines, wire them with channels, and time out cleanly with `select!`. The last chapter — [Modules and packages](/book/09-modules-and-packages) — covers how to organize multiple files into a project and pull in external code.
 
 > [!recap]
-> `spawn` creates a cheap coroutine; `spawn_thread` creates an OS thread. Coroutines communicate through **channels** (`make_chan(cap)`, `.send`, `.recv`, `.close`). `select!` waits on whichever channel fires first. `after(ms)` gives you a timeout channel. For genuine shared state, `stdlib::sync::Mutex<T>`. The model is Go-shaped: cheap concurrency, no function-colour problem, no async/await.
+> `spawn` creates a cheap coroutine; `spawn_thread` creates an OS thread. Coroutines communicate through **channels** (`make_chan(cap)`, `.send`, `.recv`, `.close`). `select!` waits on whichever channel fires first. `after(ms)` gives you a timeout channel. `stdlib::sync::WaitGroup` waits for a batch of coroutines to finish; for genuine shared state, `stdlib::sync::Mutex<T>` (or `Atomic` for a single integer). The model is Go-shaped: cheap concurrency, no function-colour problem, no async/await.

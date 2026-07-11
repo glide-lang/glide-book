@@ -1,11 +1,11 @@
-<!-- desc: A complete guide to HTTP in Glide's stdlib::http: the coroutine-per-connection server (plus HTTPS and worker pools), the request/response types and builder, method-aware routing, middleware, the attribute DSL and typed handlers, the full extractor catalog, JSON binding, streaming and SSE, static files and uploads, the HTTP client, and the lower-level HTTP/2, HTTP/3, JWT, and reverse-proxy building blocks — ending in a runnable CRUD API. -->
+<!-- desc: A complete guide to HTTP in Glide's stdlib::http: the coroutine-per-connection server (plus HTTPS and worker pools), the request/response types and builder, method-aware routing, middleware, the attribute DSL and typed handlers, the full extractor catalog, JSON binding, streaming and SSE, static files and uploads, the HTTP client, and the lower-level HTTP/2, JWT, and reverse-proxy building blocks — ending in a runnable CRUD API. -->
 <!-- keywords: macros, macro, attribute DSL, attributes, decorators, @get, @post, @put, @delete, @route, @handler, @listen, @middleware, routes!, declarative routing -->
 # Building HTTP services
 
 > [!learn]
-> Everything you need to build and call HTTP services in Glide, end to end. The server entry points (`http_listen`, `https_listen`, and worker pools) and the coroutine-per-connection model that makes one process hold tens of thousands of connections; the `HttpRequest` you read and the `HttpResponse` you build with a chainable builder; method-aware `Router` dispatch with `:id` params and `*rest` wildcards; middleware chains; the **attribute DSL** (`@get`/`@post`/`@listen`) and **typed handlers** (`@handler` with `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, …) that turn parse/validate/serialize/error-status into 400/422/401 for free; JSON binding with `JsonBind`; streaming and Server-Sent Events; static files, uploads, forms, and gzip; the HTTP **client**; and the lower-level surface — HTTP/2, HTTP/3, JWT verification, a reverse proxy, and status-code helpers. We finish by wiring it all into one runnable CRUD API.
+> Everything you need to build and call HTTP services in Glide, end to end. The server entry points (`http_listen`, `https_listen`, and worker pools) and the coroutine-per-connection model that makes one process hold tens of thousands of connections; the `HttpRequest` you read and the `HttpResponse` you build with a chainable builder; method-aware `Router` dispatch with `:id` params and `*rest` wildcards; middleware chains; the **attribute DSL** (`@get`/`@post`/`@listen`) and **typed handlers** (`@handler` with `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, …) that turn parse/validate/serialize/error-status into 400/422/401 for free; JSON binding with `JsonBind`; streaming and Server-Sent Events; static files, uploads, forms, and gzip; the HTTP **client**; and the lower-level surface — HTTP/2, JWT verification, a reverse proxy, and status-code helpers (plus a note on why HTTP/3 stepped out for now). We finish by wiring it all into one runnable CRUD API.
 
-Glide ships an HTTP/1.1 server in `stdlib::http`, built on the async `stdlib::net` from the [concurrency chapter](/book/07-concurrency). Every read and write **parks the coroutine** instead of blocking a thread, so a single process holds tens of thousands of live connections. This chapter builds up from the smallest possible server to a complete JSON API, layer by layer.
+Glide ships an HTTP/1.1 server in `stdlib::http`, built on the async `stdlib::net` from the [concurrency chapter](/book/08-concurrency). Every read and write **parks the coroutine** instead of blocking a thread, so a single process holds tens of thousands of live connections. This chapter builds up from the smallest possible server to a complete JSON API, layer by layer.
 
 ## Hello, server
 
@@ -182,6 +182,7 @@ pub struct HttpRequest {
     pub params:        *HashMap<string>,  // router path params (may be null)
     pub queries:       *HashMap<string>,  // parsed query map (lazy; may be null)
     pub tls:           bool,              // true when served via https_listen
+    pub headers_cache: *HashMap<string>,  // lazy header-lookup cache; init null
 }
 ```
 
@@ -236,7 +237,7 @@ fn handler(req: *HttpRequest) -> HttpResponse {
 pub fn body_json(self: *HttpRequest) -> !*JsonValue
 ```
 
-Check `.ok` (or propagate with `?`) before touching the value. `JsonValue`'s typed getters like `get_string` themselves return a `Result`, so a full bind is a couple of guarded steps:
+Check it with `.is_ok()` (or propagate with `?`) before touching the value. `JsonValue`'s typed getters like `get_string` themselves return a `Result`, so a full bind is a couple of guarded steps:
 
 ```glide
 import stdlib::http::*;
@@ -244,19 +245,20 @@ import stdlib::json::*;
 
 fn create(req: *HttpRequest) -> HttpResponse {
     let v: !*JsonValue = req.body_json();
-    if !v.ok {
-        return HttpResponse::with_status(400).text(v.err);   // empty / invalid JSON
+    if v.is_err() {
+        return HttpResponse::with_status(400).text(v.unwrap_err());   // empty / invalid JSON
     }
-    let name: !string = v.val.get_string("name");
-    if !name.ok {
+    let doc: *JsonValue = v.unwrap();
+    let name: !string = doc.get_string("name");
+    if name.is_err() {
         return HttpResponse::with_status(422).text("missing name");
     }
-    return HttpResponse::ok().json_of(v.val).status(201);
+    return HttpResponse::ok().json_of(doc).status(201);
 }
 ```
 
 > [!mistake] Trusting a partial parse
-> `body_json()` rejects a body that parses to JSON `null` unless the body was literally `null` — a guard against payloads like `"not json"` that the parser would otherwise wave through on the leading `n`. Still, always check `.ok`.
+> `body_json()` rejects a body that parses to JSON `null` unless the body was literally `null` — a guard against payloads like `"not json"` that the parser would otherwise wave through on the leading `n`. Still, always check `.is_ok()`.
 
 ### HttpResponse: the builder model
 
@@ -424,7 +426,7 @@ fn main() -> i32 {
     r.get("/users/:id", get_user);
     r.post("/users", create_user);
     let served: !i32 = r.listen(8080);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -502,7 +504,7 @@ fn main() -> i32 {
     r.route(ANY_METHOD, "/ping", health);
 
     let served: !i32 = r.listen(8080);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -595,14 +597,15 @@ fn main() -> i32 {
     let r: *Router = Router::new();
     defer r.free();
 
-    let cfg: *Config = new Config { name: "prod" };
+    let cfg: *Config = malloc(sizeof(Config)) as *Config;
+    cfg.name = "prod";
     r.state(cfg as *void);          // reachable via State<Config>
 
     r.scope("/api/v1", api);        // mounts /api/v1/users and /api/v1/users/:id
     r.not_found_with(missing);      // custom 404
 
     let served: !i32 = r.listen_workers(8080, 4);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -647,7 +650,7 @@ fn main() -> i32 {
     r.route_with("GET", "/secret", mws, secret);
 
     let served: !i32 = r.listen(8080);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -1142,7 +1145,7 @@ fn main() -> i32 {
 ```
 
 > [!tip] `@listen` vs `routes!`
-> Use `@listen`/`@listen_workers` for the real binary — it generates the whole bootstrap. Use `routes!(r)` whenever you need the `Router` value in hand: tests, custom middleware wiring, or mounting routes into a server you start yourself. Both pull in *every* `@route`'d function in the program, so a function is registered once no matter which path you take — never both for the same router. See [the testing chapter](/book/32-testing-and-benchmarks) for the full test pattern.
+> Use `@listen`/`@listen_workers` for the real binary — it generates the whole bootstrap. Use `routes!(r)` whenever you need the `Router` value in hand: tests, custom middleware wiring, or mounting routes into a server you start yourself. Both pull in *every* `@route`'d function in the program, so a function is registered once no matter which path you take — never both for the same router. See [the testing chapter](/book/37-testing-and-benchmarks) for the full test pattern.
 
 > [!note] Attributes are pure compile-time rewriting
 > Every attribute here desugars to ordinary `Router` calls you could have written by hand. If a route ever behaves unexpectedly, reach for `routes!(r)` + `r.dispatch(&req)` in a test: it is the same code path the server runs, minus the socket, so you can reproduce and assert on the exact `HttpResponse`.
@@ -1363,8 +1366,8 @@ You can also drive an extractor by hand — useful inside middleware or a plain 
 ```glide
 fn handle_manually(req: *HttpRequest) -> HttpResponse {
     let r: !Bearer = Bearer::from_request(req);
-    if !r.ok { return HttpResponse::from_extract_err(r.err); }
-    return HttpResponse::ok().text("ok ".concat(r.val.token));
+    if r.is_err() { return HttpResponse::from_extract_err(r.unwrap_err()); }
+    return HttpResponse::ok().text("ok ".concat(r.unwrap().token));
 }
 ```
 
@@ -1526,7 +1529,8 @@ fn stats(state: State<Counter>) -> HttpResponse {
 }
 
 fn main() -> i32 {
-    let c: *Counter = new Counter { hits: 0 };
+    let c: *Counter = malloc(sizeof(Counter)) as *Counter;
+    c.hits = 0;
     let r: *Router = Router::new();
     r.state(c as *void);
     r.get("/stats", stats);
@@ -1681,14 +1685,14 @@ Putting binding and responding together in a plain `fn(*HttpRequest) -> HttpResp
 ```glide
 fn create_pet(req: *HttpRequest) -> HttpResponse {
     let body_r: !*JsonValue = req.body_json();
-    if !body_r.ok {
-        return HttpResponse::with_status(400).text(body_r.err);   // bad JSON
+    if body_r.is_err() {
+        return HttpResponse::with_status(400).text(body_r.unwrap_err());   // bad JSON
     }
-    let pet_r: !Pet = Pet::from_json(body_r.val);
-    if !pet_r.ok {
-        return HttpResponse::with_status(422).text(pet_r.err);    // bad shape
+    let pet_r: !Pet = Pet::from_json(body_r.unwrap());
+    if pet_r.is_err() {
+        return HttpResponse::with_status(422).text(pet_r.unwrap_err());    // bad shape
     }
-    let pet: Pet = pet_r.val;
+    let pet: Pet = pet_r.unwrap();
     return json_respond(pet);
 }
 ```
@@ -2314,7 +2318,7 @@ fn main() -> i32 {
 - the `Content-Type` isn't an already-compressed format (`image/*`, `video/*`, `audio/*`, `application/zip`, `application/gzip`, `application/octet-stream`).
 
 > [!note] Don't double-compress static assets
-> Because `gzip_mw` skips `image/*`, `video/*`, `audio/*`, and `octet-stream`, mixing it with `serve_dir` won't waste CPU re-gzipping a JPEG. Text assets (CSS, JS, SVG) still get compressed. The implementation links zlib (`-lz`) and builds the gzipped bytes through a NUL-safe buffer, so binary output survives intact.
+> Because `gzip_mw` skips `image/*`, `video/*`, `audio/*`, and `octet-stream`, mixing it with `serve_dir` won't waste CPU re-gzipping a JPEG. Text assets (CSS, JS, SVG) still get compressed. The compression is pure Glide — `stdlib::compress` implements DEFLATE (RFC 1951) natively, with no `-lz` or any C library — and builds the gzipped bytes through a NUL-safe buffer, so binary output survives intact.
 
 ## The HTTP client
 
@@ -2342,7 +2346,7 @@ pub fn http_post_json(url: string, body: string) -> !*HttpResponse
 
 `http_get` does a plain GET. `http_post_json` POSTs `body` with `Content-Type: application/json` — you serialise the JSON yourself (via `JsonValue::emit` or a string literal), the helper only sets the header.
 
-The return is a `Result`, so handle the two failure modes. The outer `!` is a *transport* failure — DNS, connection refused, timeout, malformed response. A non-2xx HTTP status is **not** an error; it arrives as a perfectly good `ok` response with `.status` set to whatever the server said. So you check `.ok` first, then inspect `.status`:
+The return is a `Result`, so handle the two failure modes. The outer `!` is a *transport* failure — DNS, connection refused, timeout, malformed response. A non-2xx HTTP status is **not** an error; it arrives as a perfectly good `ok` response with `.status` set to whatever the server said. So you check `.is_ok()` first, then inspect `.status`:
 
 ```glide
 import stdlib::http::*;
@@ -2350,21 +2354,21 @@ import stdlib::http::client::*;
 
 fn main() -> i32 {
     let r: !*HttpResponse = http_get("http://example.com/");
-    if r.ok {
-        let resp: *HttpResponse = r.val;
+    if r.is_ok() {
+        let resp: *HttpResponse = r.unwrap();
         println!("status:", resp.status);
         println!(resp.body.len(), "bytes");
     } else {
-        println!("request failed:", r.err);
+        println!("request failed:", r.unwrap_err());
     }
     return 0;
 }
 ```
 
 > [!tip] Two checks, not one
-> `if r.ok` tells you the round-trip happened. `resp.status == 200` tells you the server liked your request. They are independent — a 404 is `r.ok == true` with `resp.status == 404`. Treating every `ok` as success is the most common client bug.
+> `if r.is_ok()` tells you the round-trip happened. `resp.status == 200` tells you the server liked your request. They are independent — a 404 is `r.is_ok() == true` with `resp.status == 404`. Treating every `ok` as success is the most common client bug.
 
-When you are inside a function that itself returns a `Result`, the postfix `?` operator collapses the transport check into one character — it unwraps `r.val` on success and early-returns the `err` otherwise. That leaves you free to branch on the status:
+When you are inside a function that itself returns a `Result`, the postfix `?` operator collapses the transport check into one character — it unwraps the response on success and early-returns the error otherwise. That leaves you free to branch on the status:
 
 ```glide
 import stdlib::http::*;
@@ -2432,14 +2436,14 @@ fn main() -> !i32 {
 
     let r: !*HttpResponse = c.post_json("http://localhost:8080/users",
                                         "{\"name\":\"alice\"}");
-    if r.ok {
-        let resp: *HttpResponse = r.val;
+    if r.is_ok() {
+        let resp: *HttpResponse = r.unwrap();
         println!("status:", resp.status);
         let ct: string = resp.header("Content-Type");
         println!("content-type:", ct);
         println!(resp.body);
     } else {
-        println!("post failed:", r.err);
+        println!("post failed:", r.unwrap_err());
     }
 
     free(c as *void);
@@ -2484,8 +2488,8 @@ fn main() -> !i32 {
 
     let c: *HttpClient = HttpClient::new();
     let r: !*HttpResponse = c.do(req);
-    if r.ok {
-        println!("status:", r.val.status);
+    if r.is_ok() {
+        println!("status:", r.unwrap().status);
     }
 
     free(req as *void);
@@ -2510,16 +2514,16 @@ fn main() -> !i32 {
                                    "application/x-www-form-urlencoded");
     let d: !*HttpResponse = c.delete("http://api.local/items/42");
 
-    if g.ok { println!("get:", g.val.status); }
-    if p.ok { println!("post:", p.val.status); }
-    if d.ok { println!("delete:", d.val.status); }
+    if g.is_ok() { println!("get:", g.unwrap().status); }
+    if p.is_ok() { println!("post:", p.unwrap().status); }
+    if d.is_ok() { println!("delete:", d.unwrap().status); }
 
     // do_once never follows redirects — see the 30x exactly as sent.
     let req: *HttpClientRequest = HttpClientRequest::new("GET",
                                                          "http://api.local/old");
     let raw: !*HttpResponse = c.do_once(req);
-    if raw.ok {
-        let resp: *HttpResponse = raw.val;
+    if raw.is_ok() {
+        let resp: *HttpResponse = raw.unwrap();
         if resp.status == 301 || resp.status == 302 {
             println!("redirect to:", resp.header("Location"));
         }
@@ -2533,14 +2537,14 @@ fn main() -> !i32 {
 
 ### Reading the response
 
-Whichever entry point you use, success hands you a `*HttpResponse` in `.val`. The fields and methods you care about on the client side are the same ones the server builder produces — `status`, `body`, `header(name)`, and `headers(name)` for repeating headers like `Set-Cookie`. `header` lowercases and trims for you, so `resp.header("Content-Type")` and `resp.header("content-type")` are equivalent, and a missing header returns `""` rather than an error.
+Whichever entry point you use, success hands you a `*HttpResponse` from `.unwrap()`. The fields and methods you care about on the client side are the same ones the server builder produces — `status`, `body`, `header(name)`, and `headers(name)` for repeating headers like `Set-Cookie`. `header` lowercases and trims for you, so `resp.header("Content-Type")` and `resp.header("content-type")` are equivalent, and a missing header returns `""` rather than an error.
 
 > [!note] `http://` works everywhere; `https://` needs TLS
 > The client speaks `http://` over plain TCP and `https://` through `stdlib::net::tls`. The examples here use `http://` so they are self-contained, but the same calls take an `https://` URL unchanged. For HTTP/2, set `c.http2 = true` — it only applies to `https://` (there is no `h2c` upgrade for cleartext) and silently falls back to HTTP/1.1 if the server does not negotiate `h2`.
 
-## HTTP/2, HTTP/3, JWT, reverse proxy, and status codes
+## HTTP/2, JWT, reverse proxy, and status codes
 
-The day-to-day HTTP surface — routers, extractors, JSON — sits on top of a small set of lower-level building blocks. This section is a guided tour of that advanced surface: HTTP/2 and HTTP/3 transports, JWT verification, a ready-made reverse proxy, and the status-code helpers. Each lives in its own module; import only what you use.
+The day-to-day HTTP surface — routers, extractors, JSON — sits on top of a small set of lower-level building blocks. This section is a guided tour of that advanced surface: the HTTP/2 transport, JWT verification, a ready-made reverse proxy, and the status-code helpers — closing with a note on where HTTP/3 went. Each lives in its own module; import only what you use.
 
 ### Status codes
 
@@ -2624,12 +2628,12 @@ import stdlib::http::jwt::*;
 fn main() -> i32 {
     let token: string = "eyJ.eyJ.sig";
     let r: !JwtClaims = jwt_verify(token, "my-secret-key");
-    if r.ok {
-        let claims: JwtClaims = r.val;
+    if r.is_ok() {
+        let claims: JwtClaims = r.unwrap();
         println!("subject:", claims.sub);
         println!(format!("exp={} iat={}", claims.exp, claims.iat));
     } else {
-        println!("rejected:", r.err);
+        println!("rejected:", r.unwrap_err());
     }
     return 0;
 }
@@ -2718,8 +2722,8 @@ fn main() -> i32 {
     defer cfg.free();
 
     let ts: !*TlsStream = TlsStream::connect("nghttp2.org", 443, cfg);
-    if !ts.ok { println!("tls:", ts.err); return 1; }
-    let stream: *TlsStream = ts.val;
+    if ts.is_err() { println!("tls:", ts.unwrap_err()); return 1; }
+    let stream: *TlsStream = ts.unwrap();
 
     if !stream.alpn().eq("h2") {
         println!("server did not negotiate h2");
@@ -2728,15 +2732,16 @@ fn main() -> i32 {
     }
 
     let hc: !*H2Conn = H2Conn::over(stream);
-    if !hc.ok { stream.close(); return 1; }
-    let h2: *H2Conn = hc.val;
+    if hc.is_err() { stream.close(); return 1; }
+    let h2: *H2Conn = hc.unwrap();
     defer h2.close();
 
     let extras: *Vector<*HpackHeader> = Vector::new();
     let r: !*H2Response = h2.request("GET", "/", "nghttp2.org", "https", extras, "");
-    if r.ok {
-        println!("status:", r.val.status);
-        println!("body bytes:", r.val.body.len());
+    if r.is_ok() {
+        let resp: *H2Response = r.unwrap();
+        println!("status:", resp.status);
+        println!("body bytes:", resp.body.len());
     }
     return 0;
 }
@@ -2747,42 +2752,14 @@ On the server side, `h2_serve(stream, handler)` drives one already-handshaked `h
 > [!note] v1 limitations
 > The HTTP/2 server runs handlers synchronously within the read loop, so concurrent requests on one connection are serialized at the handler step. There is no PUSH_PROMISE, priority handling, or trailers.
 
-### HTTP/3
+### HTTP/3 — removed in 0.9.0 (returning on the pure-Glide QUIC transport)
 
-`stdlib::http::h3` runs HTTP/3 over QUIC (UDP), backed by ngtcp2 + nghttp3. The server entry point mirrors `https_listen` — same PEM cert/key layout, same handler shape:
+Earlier releases shipped a `stdlib::http::h3` module that ran HTTP/3 over QUIC backed by the C libraries **ngtcp2 + nghttp3 + OpenSSL-QUIC**. Glide 0.9.0 made the toolchain self-sufficient — no OpenSSL, no curl, no third-party C TLS — and that whole HTTP/3 stack was dropped along with its dependencies. There is no `http3_listen`, `h3_make_self_signed_cert`, or `http3_get` today; importing `stdlib::http::h3` will not resolve.
 
-```glide
-pub fn http3_listen(port: i32, cert_path: string, key_path: string,
-                    handler: fn(*HttpRequest) -> HttpResponse) -> !i32
+HTTP/3 will come back, this time built entirely in Glide. The groundwork already lives in `stdlib::net::quic` — a pure-Glide QUIC transport implementing the packet-protection and key-schedule machinery of RFC 9000/9001 on top of the same pure-Glide TLS 1.3 stack the HTTPS server uses. It is transport-level plumbing, not yet wired into a public HTTP/3 API, so treat it as internal groundwork rather than something to build on.
 
-pub fn h3_make_self_signed_cert(cert_path: string, key_path: string,
-                                cn: string, days: i32) -> !i32
-```
-
-`http3_listen` binds the UDP port and loops forever accepting connections; a single C reader thread owns the socket and demuxes up to 64 simultaneous connections, dispatching each to your handler on its own thread. It returns `!i32` so a bind, cert, or key failure surfaces as an `err`. Use `h3_make_self_signed_cert` to generate a throwaway cert for local testing.
-
-```glide
-import stdlib::http::*;
-import stdlib::http::h3::*;
-
-fn root(req: *HttpRequest) -> HttpResponse {
-    return HttpResponse::ok().body("hello over QUIC");
-}
-
-fn main() -> !i32 {
-    h3_make_self_signed_cert("cert.pem", "key.pem", "localhost", 365)?;
-    http3_listen(443, "cert.pem", "key.pem", root)?;
-    return ok(0);
-}
-```
-
-The module also ships an HTTP/3 client — `http3_get(url, tls_insecure)` and the fuller `http3_request(method, url, extra_headers, ...)` — plus an `H3SessionCache` for persisting QUIC session tickets across runs to enable faster resumption.
-
-> [!try] Test it without a public cert
-> Generate a self-signed cert with `h3_make_self_signed_cert`, start the server, and hit it with an HTTP/3-capable client (`curl --http3 -k https://localhost/`). The `-k` skips verification of the self-signed cert.
-
-> [!note] v1 limitations
-> Stream-level features within a connection — HTTP/3 server PUSH, streaming response bodies, and 0-RTT — are not supported yet; each accepted connection serves one request/response and tears down.
+> [!note] What to use meanwhile
+> For encrypted HTTP today, reach for `https_listen` (HTTP/1.1 + HTTP/2 via ALPN) on the server and the `HttpClient` (with `c.http2 = true`) on the client — both ride the pure-Glide `stdlib::net::tls` stack with no external libraries. HTTP/3 returns once the QUIC transport is promoted to a stable HTTP/3 module.
 
 ## Putting it together: a complete JSON API
 
@@ -2959,8 +2936,8 @@ That is the full loop: a typed resource, shared state, typed extraction, correct
 ## Recap
 
 > [!recap]
-> A handler is `fn(*HttpRequest) -> HttpResponse`. Serve it with `http_listen(port, handler)` (single accept loop), `https_listen` (TLS + free HTTP/2 via ALPN), or `http_listen_workers[_blocking]` for multi-core pools — all return `!i32`, so propagate the bind error with `?`, and all run **coroutine-per-connection** so one process holds tens of thousands of live connections. Read requests with `req.param` / `query` / `header` / `body_json`; build responses by chaining `HttpResponse::ok().json_of(...)` etc. `Router` dispatches by method + pattern (`:id` params, `*rest` wildcards), with middleware chains, `scope` sub-routers, and a shared `state` slot. The **attribute DSL** (`@get`/`@post`/… + `@listen`, or `routes!(r)` for manual control and testing) declares routes next to their handlers; **typed handlers** (`@handler` with `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, `Form`, `MultipartForm`, …) auto-extract params and serialize results, turning parse/validate/error-status into 400/422/401/404 for free. JSON binding is one trait, `JsonBind`. Beyond the basics: chunked streaming and SSE (on the blocking server), static files and uploads with gzip, the `HttpClient` for outbound calls, and the lower-level HTTP/2, HTTP/3, JWT, reverse-proxy, and status-code modules.
+> A handler is `fn(*HttpRequest) -> HttpResponse`. Serve it with `http_listen(port, handler)` (single accept loop), `https_listen` (TLS + free HTTP/2 via ALPN), or `http_listen_workers[_blocking]` for multi-core pools — all return `!i32`, so propagate the bind error with `?`, and all run **coroutine-per-connection** so one process holds tens of thousands of live connections. Read requests with `req.param` / `query` / `header` / `body_json`; build responses by chaining `HttpResponse::ok().json_of(...)` etc. `Router` dispatches by method + pattern (`:id` params, `*rest` wildcards), with middleware chains, `scope` sub-routers, and a shared `state` slot. The **attribute DSL** (`@get`/`@post`/… + `@listen`, or `routes!(r)` for manual control and testing) declares routes next to their handlers; **typed handlers** (`@handler` with `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, `Form`, `MultipartForm`, …) auto-extract params and serialize results, turning parse/validate/error-status into 400/422/401/404 for free. JSON binding is one trait, `JsonBind`. Beyond the basics: chunked streaming and SSE (on the blocking server), static files and uploads with gzip, the `HttpClient` for outbound calls, and the lower-level HTTP/2, JWT, reverse-proxy, and status-code modules (HTTP/3 was dropped in 0.9.0 and returns later atop the pure-Glide QUIC transport).
 
 ## Where to next
 
-A running service is only trustworthy if you can prove it works. The next chapter — [Testing and benchmarks](/book/32-testing-and-benchmarks) — covers `glide test`, the assertion macros, and measuring performance with `glide bench` (including the `routes!(r)` + `r.dispatch(&req)` pattern for testing handlers with no socket in sight).
+A running service is only trustworthy if you can prove it works. The next chapter — [Testing and benchmarks](/book/37-testing-and-benchmarks) — covers `glide test`, the assertion macros, and measuring performance with `glide bench` (including the `routes!(r)` + `r.dispatch(&req)` pattern for testing handlers with no socket in sight).

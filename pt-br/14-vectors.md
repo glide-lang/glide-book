@@ -4,19 +4,20 @@
 
 `Vector<T>` é um array crescente com posse sobre `T`. Ele mantém um buffer no heap que
 dobra de tamanho sempre que fica cheio: o acesso a elementos é O(1) e `push` é
-amortizado O(1). O vector chama diretamente `malloc`/`free` do libc e **não** é
-gerenciado pelo auto-drop do Glide, portanto você deve liberá-lo explicitamente com
-`free()` — combine-o com `defer` para tornar vazamentos impossíveis.
+amortizado O(1). Um vector local é **de posse da sua vinculação e sofre auto-drop
+ao final do seu escopo** — você nunca chama `free()` manualmente, e não há
+vazamento contra o qual se precaver.
 
 ## Importação
 
 Nenhuma importação necessária — `Vector<T>` é embutido.
 
 > [!note]
-> Um vector é sempre usado por meio de um ponteiro bruto: `let v: *Vector<i32> = Vector::new();`.
-> Como o buffer é gerenciado pelo libc, você não pode criar um vector com a
-> forma de auto-drop `let v* = ...`; aloque com `Vector::new` / `Vector::with_cap`
-> e use `defer v.free()`.
+> Um vector é sempre usado por meio de um ponteiro: `let v: *Vector<i32> = Vector::new();`.
+> A vinculação tem posse do vector, então ele se libera — buffer e tudo — quando
+> o escopo termina: sem `defer`, sem `free()`. Escrever *através* do ponteiro
+> (`v.push(…)`, `v.set(…)`) funciona com um `let` simples; apenas **reatribuir** a
+> própria vinculação (`v = Vector::new()`) exige `let mut`.
 
 ## A struct
 
@@ -45,12 +46,10 @@ Todos os quatro campos são privados; interaja com o vector apenas por meio de s
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push(10);
     v.push(20);
 
     let w: *Vector<i32> = Vector::with_cap(64);
-    defer w.free();
     for let i: i32 = 0; i < 64; i++ { w.push(i); }
     println!(w.len());   // 64
     return 0;
@@ -86,7 +85,6 @@ fn main() -> i32 {
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push(10);
     v.push(20);
     v.push(30);
@@ -109,7 +107,6 @@ fn main() -> i32 {
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(10, 20, 30, 40);
 
     v.swap(0, 3);                         // [40, 20, 30, 10]
@@ -130,7 +127,6 @@ fn main() -> i32 {
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(10, 20, 30, 40);
 
     let r: i32 = v.remove(1);   // remove 20 -> [10, 30, 40], ordem mantida
@@ -151,24 +147,22 @@ fn main() -> i32 {
 | `truncate` | `fn truncate(self: *Vector<T>, n: i32)` | Encurta para no máximo `n` elementos. Sem efeito se já for mais curto; a capacidade **não** é reduzida. |
 | `clear` | `fn clear(self: *Vector<T>)` | Remove todos os elementos (`len` → 0). A capacidade é preservada. |
 | `extend` | `fn extend(self: *Vector<T>, other: *Vector<T>)` | Adiciona todos os elementos de `other`; `other` é deixado intacto. |
-| `free` | `fn free(self: *Vector<T>)` | Libera o buffer e a struct. O ponteiro fica inválido após isso. |
 
 > [!note]
 > Nem `truncate` nem `clear` reduzem a alocação — eles apenas reiniciam `len`,
-> de modo que pushes subsequentes reutilizam o buffer existente. Para de fato devolver
-> memória, `free` o vector e construa um novo.
+> de modo que pushes subsequentes reutilizam o buffer existente. A memória é
+> devolvida quando o vector sofre drop ao final do escopo; para recuperá-la antes,
+> encerre um escopo mais estreito ou construa um novo vector.
 
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(10, 20, 30, 40);
 
     v.truncate(2);            // [10, 20] — capacidade inalterada
     println!(v.len());        // 2
 
     let other: *Vector<i32> = Vector::new();
-    defer other.free();
     other.push_all!(7, 8);
     v.extend(other);          // v agora é [10, 20, 7, 8]; other inalterado
     println!(v.len());        // 4
@@ -201,9 +195,11 @@ Vector::new().push_all!(7, 8, 9);
 ```
 
 > [!mistake]
-> `push_all!` funciona em um `*Vector` bruto, mas falha em um vector com auto-drop
-> `let v* = …`. Como vectors são sempre ponteiros brutos aqui, aloque com
-> `Vector::new()` / `Vector::with_cap()` e tudo funcionará.
+> `push_all!` não conduz a inferência do tipo do elemento, então um
+> `let v = Vector::new();` cujo único uso é `v.push_all!(…)` não compila — o tipo
+> do elemento `T` nunca é fixado. Anote a vinculação
+> (`let v: *Vector<i32> = Vector::new();`), semeie-a com um `v.push(x)` direto, ou
+> construa-a com `vec_of!` — qualquer um resolve o tipo.
 
 ## O builtin `vec_of!`
 
@@ -213,7 +209,6 @@ compilador, então está disponível em qualquer lugar sem `import`:
 
 ```glide
 let v: *Vector<i32> = vec_of!(10, 20, 30);
-defer v.free();
 
 let names = vec_of!("alice", "bob");   // *Vector<string> inferido
 ```
@@ -255,35 +250,60 @@ durante a travessia — mutar o vector no meio da iteração é comportamento in
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(10, 20, 30);
 
     let it: *VecIter<i32> = v.iter();
     let mut total: i32 = 0;
     while true {
-        match it.next() {
-            some(x) => { total = total + x; },
-            none()  => break,
-        }
+        let nxt: ?i32 = it.next();
+        if nxt.is_none() { break; }
+        total = total + nxt.unwrap();
     }
-    println!(total);   // 60
+    println!("${total}");   // 60
     return 0;
 }
 ```
 
 > [!note]
-> `iter()` aloca o `*VecIter<T>` com `malloc` do libc e não há `free()` no iterador, portanto ele vaza a pequena struct. Para uma travessia simples, um laço com índice evita a alocação por completo: `for let i: i32 = 0; i < v.len(); i++ { println!(v.get(i)); }`.
+> Para uma travessia simples, um laço com índice dispensa o iterador por completo:
+> `for let i: i32 = 0; i < v.len(); i++ { println!("${v.get(i)}"); }`. Recorra a
+> `iter()` quando quiser especificamente o formato de passo `some`/`none`.
 
 > [!mistake]
 > O iterador toma empréstimo do buffer do vector. Não execute `push` (que pode realocar),
 > `pop`, `swap_remove`, `clear` ou `free` no vector enquanto um iterador estiver ativo —
 > a visão do iterador fica desatualizada e as leituras são comportamento indefinido.
 
+## Emprestando como slice
+
+`v.as_slice()` entrega um `[]T` — um ponteiro gordo `{ ptr, len }` que toma
+emprestado o buffer do vector sem copiá-lo. Indexar um slice tem **verificação de
+limites** (causa panic fora do intervalo, ao contrário de `get`), e `.len` lê seu
+comprimento:
+
+```glide
+fn main() -> i32 {
+    let v: *Vector<i32> = Vector::new();
+    v.push_all!(10, 20, 30);
+
+    let s: []i32 = v.as_slice();
+    println!("${s.len}");          // 3
+    println!("${s[0]} ${s[2]}");   // 10 30
+    return 0;
+}
+```
+
+O slice **toma o vector emprestado exclusivamente** enquanto está vivo, então não
+faça `push` (que pode realocar) nem mute o vector até terminar de usar o slice.
+Veja [Slices](/book/15-slices) para fatiamento por intervalo (`v.as_slice()[1..]`),
+`as_bytes()` em strings e a API `[]T` completa.
+
 ## Combinadores funcionais
 
 Esses métodos são genéricos sobre qualquer `Vector<T>`. Os que transformam
 (`map`/`filter`/`take`/`skip`/`take_while`/`skip_while`) retornam um **novo**
-`*Vector` que você possui e deve liberar com `free`.
+`*Vector` que você possui — como qualquer local, ele sofre auto-drop ao final do
+seu escopo.
 
 | Método | Assinatura | Descrição |
 | --- | --- | --- |
@@ -303,11 +323,11 @@ Esses métodos são genéricos sobre qualquer `Vector<T>`. Os que transformam
 > `fn is_even(x: i32) -> bool { return x % 2 == 0; }` e depois `v.filter(is_even)`.
 > Glide ainda não tem closures, portanto o predicado/mapeador deve ser uma `fn` de nível superior.
 
-> [!mistake]
+> [!note]
 > `map`, `filter`, `take`, `skip`, `take_while` e `skip_while` retornam, cada um,
-> um **novo `*Vector` com posse** — você deve chamar `free()` em todos eles. Em uma
-> cadeia como `v.map(f).filter(p)`, o resultado intermediário de `map` nunca é vinculado
-> a um nome e vaza. Vincule cada etapa a uma variável com seu próprio `defer free()`.
+> um **novo `*Vector` com posse**. O auto-drop os recupera para você — tanto os que
+> você vincula a um `let` quanto o intermediário sem nome em uma cadeia como
+> `v.map(f).filter(p)`. Sem `free()`, sem vazamento.
 
 ### map / filter / fold
 
@@ -318,15 +338,11 @@ fn add(acc: i32, x: i32) -> i32 { return acc + x; }
 
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(1, 2, 3, 4, 5);
 
-    // Vincule cada etapa para que cada resultado com posse seja liberado.
-    let doubled: *Vector<i32> = v.map(double);
-    defer doubled.free();                 // [2, 4, 6, 8, 10]
-    let evens: *Vector<i32> = doubled.filter(is_even);
-    defer evens.free();                   // [2, 4, 6, 8, 10]
-    println!(evens.fold(0, add));         // 30
+    let doubled: *Vector<i32> = v.map(double);          // [2, 4, 6, 8, 10]
+    let evens: *Vector<i32> = doubled.filter(is_even);  // [2, 4, 6, 8, 10]
+    println!(evens.fold(0, add));                        // 30
 
     println!(v.any(is_even));             // true
     println!(v.all(is_even));             // false
@@ -353,24 +369,20 @@ fn lt5(x: i32) -> bool { return x < 5; }
 
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(1, 3, 7, 2, 9);
 
-    let head: *Vector<i32> = v.take(3);
-    defer head.free();                    // [1, 3, 7]
+    let head: *Vector<i32> = v.take(3);                 // [1, 3, 7]
+    println!(head.len());                 // 3
 
     let clamped: *Vector<i32> = v.take(99);
-    defer clamped.free();
     println!(clamped.len());              // 5 (limitado ao comprimento)
 
-    let tail: *Vector<i32> = v.skip(2);
-    defer tail.free();                    // [7, 2, 9]
+    let tail: *Vector<i32> = v.skip(2);                 // [7, 2, 9]
+    println!(tail.first());               // 7
 
-    let tw: *Vector<i32> = v.take_while(lt5);
-    defer tw.free();                      // [1, 3]   (para no primeiro >= 5)
+    let tw: *Vector<i32> = v.take_while(lt5);           // [1, 3]   (para no primeiro >= 5)
 
-    let sw: *Vector<i32> = v.skip_while(lt5);
-    defer sw.free();                      // [7, 2, 9] (mantém tudo a partir do primeiro >= 5)
+    let sw: *Vector<i32> = v.skip_while(lt5);           // [7, 2, 9] (mantém tudo a partir do primeiro >= 5)
     println!(tw.len(), sw.len());         // 2 3
     return 0;
 }
@@ -394,20 +406,18 @@ tipos de elemento concretos onde igualdade/ordenação está definida.
 | Método | Assinatura | Descrição |
 | --- | --- | --- |
 | `sort_by` | `fn sort_by(self: *Vector<T>, cmp: fn(T, T) -> i32)` | Ordena no lugar usando `cmp`. `cmp(a, b)` retorna negativo se `a` vem antes de `b`, `0` se iguais, positivo caso contrário. |
-| `enumerate` | `fn enumerate(self: *Vector<T>) -> *Vector<*Pair<i32, T>>` | Um **novo** vector emparelhando cada elemento com seu índice: `.first` é o índice, `.second` é o valor. Você o possui — chame `free`. |
+| `enumerate` | `fn enumerate(self: *Vector<T>) -> *Vector<*Pair<i32, T>>` | Um **novo** vector emparelhando cada elemento com seu índice: `.first` é o índice, `.second` é o valor. Você o possui; ele sofre auto-drop ao final do escopo. |
 
 ```glide
 fn by_desc(a: i32, b: i32) -> i32 { return b - a; }   // maior primeiro
 
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(3, 1, 2);
 
     v.sort_by(by_desc);          // [3, 2, 1]
 
-    let e: *Vector<*Pair<i32, i32>> = v.enumerate();
-    defer e.free();              // [Pair(0, 3), Pair(1, 2), Pair(2, 1)]
+    let e: *Vector<*Pair<i32, i32>> = v.enumerate();   // [Pair(0, 3), Pair(1, 2), Pair(2, 1)]
     println!(e.get(0).first);    // 0  (índice)
     println!(e.get(0).second);   // 3  (valor)
     return 0;
@@ -430,7 +440,6 @@ fn main() -> i32 {
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(3, 1, 2);
     v.sort();                      // [1, 2, 3]
     v.insert(0, 0);                // [0, 1, 2, 3]
@@ -467,7 +476,6 @@ tipo de elemento. Eles só estão disponíveis quando `T` é exatamente o tipo l
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     v.push_all!(3, 7, 2, 9, 4);
     println!(v.sum());                          // 25
     match v.max() { some(x) => println!(x), none() => {}, }  // 9
@@ -488,7 +496,6 @@ fn main() -> i32 {
 ```glide
 fn main() -> i32 {
     let v: *Vector<f64> = Vector::new();
-    defer v.free();
     v.push_all!(2.0, 4.0, 6.0);
     println!(v.sum());                          // 12.0
     match v.avg() { some(x) => println!(x), none() => {}, }  // 4.0
@@ -510,7 +517,6 @@ fn main() -> i32 {
 ```glide
 fn main() -> i32 {
     let v: *Vector<string> = Vector::new();
-    defer v.free();
     v.push_all!("apple", "banana", "cherry");
     println!(v.join(", "));   // apple, banana, cherry
     println!(v.concat());     // applebananacherry
@@ -538,7 +544,6 @@ fn main() -> i32 {
 ```glide
 fn main() -> i32 {
     let v: *Vector<bool> = Vector::new();
-    defer v.free();
     v.push_all!(true, false, true, true);
     println!(v.count_true());    // 3
     println!(v.count_false());   // 1
@@ -565,7 +570,6 @@ os aditivos/booleanos usam identidades fixas. Memorize estas para evitar surpres
 ```glide
 fn main() -> i32 {
     let v: *Vector<i32> = Vector::new();
-    defer v.free();
     println!(v.sum());        // 0
     match v.max() {
         some(x) => println!(x),
@@ -573,7 +577,6 @@ fn main() -> i32 {
     }
 
     let b: *Vector<bool> = Vector::new();
-    defer b.free();
     println!(b.all_true());   // true  (verdade vacuosa)
     println!(b.any_true());   // false
     return 0;
@@ -582,6 +585,8 @@ fn main() -> i32 {
 
 ## Veja também
 
-- [Strings](02-strings.md) — `concat`/`cmp`/`split` usados por `Vector<string>`.
-- [Prelude](01-prelude.md) — `some`/`none` e o tipo Option `?T` que
+- [Strings](/book/13-strings) — `concat`/`cmp`/`split` usados por `Vector<string>`.
+- [Slices](/book/15-slices) — a visão `[]T` de `as_slice()`, fatiamento por
+  intervalo e `as_bytes()`.
+- [Prelude](/book/12-prelude) — `some`/`none` e o tipo Option `?T` que
   `find`/`max`/`min`/`avg` retornam.

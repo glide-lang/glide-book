@@ -282,10 +282,10 @@ Placeholders de `format` (correspondência pelo mais longo primeiro; qualquer ou
 | `parse_rfc3339` | `Time::parse_rfc3339(s: string) -> !Time` | Faz o parse de `2024-01-15T14:23:45Z` / `...+02:00` / `...-05:30`. |
 | `parse_date` | `Time::parse_date(s: string) -> !Time` | Faz o parse de uma data simples `YYYY-MM-DD` como meia-noite UTC. |
 
-Ambos retornam `!Time`: leia `.ok`/`.err`/`.val`, ou propagate com `?`. Segundos fracionários e variantes em minúsculas ainda não são aceitos por `parse_rfc3339`.
+Ambos retornam `!Time`: verifique com `.is_ok()`, leia o valor com `.unwrap()`, leia a mensagem com `.unwrap_err()`, ou propague com `?`. Segundos fracionários e variantes em minúsculas ainda não são aceitos por `parse_rfc3339`.
 
 > [!mistake]
-> Não leia `.val` sem verificar `.ok` primeiro — em caso de falha, `.val` é indefinido e `.err` contém a mensagem (p. ex., `"rfc3339: bad month"`).
+> Não chame `.unwrap()` sem verificar `.is_ok()` primeiro — `unwrap()` **causa panic** num parse que falhou. Em caso de falha, `.unwrap_err()` contém a mensagem (p. ex., `"rfc3339: bad month"`).
 
 ### Exemplo — construir, inspecionar, formatar, comparar
 
@@ -381,16 +381,16 @@ import stdlib::time::*;
 
 fn main() -> i32 {
     let r: !Time = Time::parse_rfc3339("2024-03-21T18:45:30+02:00");
-    if r.ok {
-        let t: Time = r.val;
+    if r.is_ok() {
+        let t: Time = r.unwrap();
         println!("unix:", t.unix());
         println!(t.tz_offset());        // 120
     } else {
-        println!("parse failed:", r.err);
+        println!("parse failed:", r.unwrap_err());
     }
 
     let dr: !Time = Time::parse_date("2026-05-08");
-    if dr.ok { println!(dr.val.rfc3339()); }
+    if dr.is_ok() { println!(dr.unwrap().rfc3339()); }
 
     let utc: Time = Time::from_datetime(2026, 5, 8, 12, 0, 0);
     println!(utc.with_tz(540).rfc3339()); // ...+09:00 (JST)
@@ -413,15 +413,15 @@ fn round_trip(s: string) -> !string {
 
 fn main() -> i32 {
     let r: !string = round_trip("2024-03-21T18:45:30+02:00");
-    if r.ok { println!(r.val); }              // 2024-03-21T18:45:30+02:00
+    if r.is_ok() { println!(r.unwrap()); }    // 2024-03-21T18:45:30+02:00
 
     // Fractional seconds are NOT accepted yet -> err.
     let bad: !Time = Time::parse_rfc3339("2024-03-21T18:45:30.5Z");
-    println!(bad.ok);                         // false
-    println!(bad.err);                        // rfc3339: expected Z or ±HH:MM
+    println!(bad.is_ok());                    // false
+    println!(bad.unwrap_err());               // rfc3339: expected Z or ±HH:MM
 
     let dr: !Time = Time::parse_date("2026-05-08");
-    if dr.ok { println!(dr.val.rfc3339()); }  // 2026-05-08T00:00:00Z
+    if dr.is_ok() { println!(dr.unwrap().rfc3339()); }  // 2026-05-08T00:00:00Z
 
     // ?? supplies a fallback instant when the parse fails.
     let parsed: Time = Time::parse_rfc3339("nope") ?? Time::epoch();
@@ -471,11 +471,18 @@ import stdlib::time::*;
 
 fn main() -> i32 {
     println!(Weekday::from_int(5).short_name());   // Fri
-    println!(Weekday::Monday().name());            // Monday
+
+    let mon: Weekday = Weekday::Monday();
+    println!(mon.name());                          // Monday
+
     println!(Month::from_int(5).short_name());     // May
-    println!(Month::December().to_int());          // 12
-    println!(Month::February().days(2024));        // 29 (leap)
-    println!(Month::February().days(2025));        // 28
+
+    let dec: Month = Month::December();
+    println!(dec.to_int());                        // 12
+
+    let feb: Month = Month::February();
+    println!(feb.days(2024));                      // 29 (leap)
+    println!(feb.days(2025));                       // 28
     return 0;
 }
 ```

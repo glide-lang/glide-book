@@ -1,10 +1,10 @@
-<!-- desc: Divida seu código em arquivos, organize tudo em um projeto, importe bibliotecas do GitHub e gere um binário real. A história completa de como uma base de código Glide cresce. -->
+<!-- desc: Divida seu código em arquivos e pastas com módulos e pacotes, domine os imports qualificados-apenas do Glide e a visibilidade `pub`, e gere um binário de release autossuficiente. -->
 # Módulos e pacotes
 
 > [!learn]
-> Como dividir um projeto em arquivos (módulos). Como o `import` os localiza. Como o manifesto `glide.glide` declara seu pacote. Como depender de uma biblioteca do GitHub. Como `glide_modules/` funciona. E, por fim — como gerar um binário de release e distribuí-lo.
+> Como dividir um projeto em arquivos (**módulos**) e como o `import` os localiza. As regras de import qualificado-apenas do Glide e a visibilidade `pub`. Como pastas formam **pacotes**. Como o manifesto `glide.glide` declara seu pacote. E como gerar um binário de release autossuficiente. Instalar dependências do GitHub — `glide add`, `glide fetch`, o lockfile — é o próximo capítulo, [Gerenciamento de pacotes](/book/10-package-management).
 
-Até agora, todos os exemplos cabiam em um único arquivo. Bases de código reais crescem rapidamente além disso. Este capítulo contém tudo o que você precisa para organizar código Glide em qualquer escala — de um "CLI pequeno" a um "serviço com cinco bibliotecas".
+Até agora, todos os exemplos cabiam em um único arquivo. Bases de código reais crescem rapidamente além disso. Este capítulo é como você organiza código Glide em qualquer escala — de um "CLI pequeno" a um "serviço com cinco bibliotecas".
 
 ## Módulos: um arquivo, um namespace
 
@@ -62,36 +62,82 @@ fn main() -> i32 {
 > [!mistake] Esqueceu o `pub`?
 > Se você chamar uma função de outro módulo e o compilador disser `unknown function`, provavelmente a função está definida mas não exportada. Adicione `pub` à sua definição.
 
-## Formas diferentes de importar
+## Um nome por módulo
+
+Dentro de um arquivo, `fn`, `struct`, `enum` e `trait` compartilham **um único** namespace. Você não pode ter uma struct e uma função ambas chamadas `Config` no mesmo módulo — a segunda é um erro `duplicate-definition`:
 
 ```glide
-// Importa tudo que é pub de um módulo:
-import storage::sqlite::*;
+struct Config {
+    port: i32,
+}
 
-// Importa o módulo pelo nome curto, acessa as coisas de forma qualificada:
-import storage::sqlite;        // depois: sqlite::open("data.db")
-
-// Importa apenas um item pelo nome:
-import storage::sqlite::{open};
+fn Config() -> i32 {     // erro: `Config` já está definido neste arquivo como uma struct
+    return 0;
+}
 ```
 
-A forma com `*` é a mais comum. A forma com nome qualificado é útil para resolver colisões quando dois módulos definem o mesmo nome.
+É por isso que você constrói um valor com um literal de struct (`Config { port: 8080 }`) ou uma função associada (`Config::new()`), em vez de uma chamada `Config(...)` — o tipo já é dono do nome.
+
+## Imports qualificados-apenas
+
+Os imports do Glide são **qualificados-apenas**, no estilo Rust. `import a::b::c;` traz o módulo `c` para o escopo, mas concede apenas a forma *qualificada* — você acessa seus itens públicos como `c::Coisa`. Para usar um nome **puro** (sem qualificação), importe-o pelo nome ou com um curinga:
+
+```glide
+// Qualificado: importe o módulo, acesse itens como `module::Item`
+import storage::sqlite;                 // depois: sqlite::open("data.db"), sqlite::Db
+
+// Curinga: traz todos os itens pub para o escopo puro
+import storage::sqlite::*;              // depois: open("data.db"), Db
+
+// Seletivo: traz apenas estes nomes de forma pura
+import storage::sqlite::{open, Db};     // depois: open(...), Db
+
+// Grupo aninhado: vários módulos de uma vez
+import storage::{sqlite, memory};       // depois: sqlite::open(...), memory::Cache
+```
+
+A forma curinga `::*` é a mais comum em código de aplicação. A forma qualificada brilha quando dois módulos definem o mesmo nome — `sqlite::Db` e `memory::Db` permanecem distintos.
+
+> [!mistake] Você precisa importar um tipo antes de usá-lo
+> Não existe um escopo global ambiente para os tipos da stdlib. Escrever `let m: *HashMap<i32> = HashMap::new();` sem import falha: **`module `HashMap` not in scope; add `import HashMap;` or use the full path`**. Traga-o primeiro — `import stdlib::hashmap::*;` (para `HashMap` puro) ou `import stdlib::hashmap;` (depois `hashmap::HashMap`).
+
+## Pacotes: arquivos e pastas
+
+Um **pacote** é uma pasta de módulos relacionados. Um subdiretório dentro de `src/` agrupa arquivos, e cada arquivo continua sendo seu próprio módulo endereçado pelo caminho (`http/client.glide` → `http::client`). Um pacote normalmente tem um *arquivo de topo* — um `.glide` ao lado da pasta e com o mesmo nome — que define os itens principais do pacote.
+
+Importar o nome do pacote concede acesso qualificado aos itens desse **arquivo de topo**. Para alcançar os itens de um *submódulo*, importe esse submódulo diretamente:
+
+```glide
+import stdlib::http;               // → http::HttpRequest, http::HttpResponse  (de http.glide)
+import stdlib::http::client;       // → client::HttpClient                     (de http/client.glide)
+import stdlib::http::client::*;    // → HttpClient, puro
+```
+
+Um grupo aninhado pode puxar de vários submódulos de uma vez — os módulos antes de um `::{…}` ficam qualificados, os nomes dentro são trazidos de forma pura:
+
+```glide
+import stdlib::http::{client, cookies::{CookieJar}};
+// → client::HttpClient (qualificado) e CookieJar (puro)
+```
 
 > [!note] Nomes de tipo qualificados
-> Um nome qualificado por módulo como `http::HttpResponse`, `foo::Bar` ou `storage::sqlite::Db` funciona em *todas* as posições de tipo, não apenas para valores e chamadas de função: tipos de retorno, parâmetros por valor/ponteiro/empréstimo, campos de struct, tipos de elemento em `Vector<...>`, wrappers `?T`/`!T`, casts e braços de `match`. Ele resolve para o mesmo tipo global puro que o nome sem qualificação — `http::HttpResponse` é apenas o tipo global `HttpResponse` alcançado através de um caminho de módulo.
+> Um nome qualificado por módulo como `http::HttpResponse`, `time::Weekday` ou `storage::sqlite::Db` funciona em *todas* as posições de tipo, não apenas para valores e chamadas de função: tipos de retorno, parâmetros por valor/ponteiro/empréstimo, campos de struct, tipos de elemento em `Vector<...>`, wrappers `?T`/`!T`, casts e braços de `match`. Ele resolve para o mesmo tipo global puro que o nome sem qualificação — `http::HttpResponse` é apenas o tipo global `HttpResponse` alcançado através de um caminho de módulo.
 >
 > ```glide
-> struct Page {
->     resp: http::HttpResponse,            // tipo qualificado como campo
+> import stdlib::time;
+>
+> struct Plan {
+>     day: time::Weekday,                     // tipo qualificado como campo
 > }
 >
-> fn paint(c: foo::Color) -> i32 {         // tipo qualificado como parâmetro
->     match c {
->         foo::Color::Red => return 1,     // tipo qualificado em um braço de match
->         _ => return 0,
->     }
+> fn is_weekend(d: time::Weekday) -> bool {   // tipo qualificado como parâmetro
+>     return match d {
+>         time::Weekday::Saturday => true,    // tipo qualificado em um braço de match
+>         time::Weekday::Sunday => true,
+>         _ => false,
+>     };
 > }
-> // result: compila — foo::Color é o mesmo tipo que Color
+> // result: compila — time::Weekday é o mesmo tipo que Weekday
 > ```
 >
 > Um nome qualificado que não resolve para um tipo real (por exemplo, `mod::Nope`) é corretamente rejeitado.
@@ -133,39 +179,12 @@ Alguns campos opcionais controlam a compilação (detalhados em [Compilando para
 > [!mistake] Nomes de dependência devem ser identificadores válidos
 > Você importa uma dependência *pelo nome* (`import discord_lib::*;`), e os caminhos de `import` seguem as regras de identificadores — letras, dígitos e underscores, **sem hifens**. Por isso, nomeie a dependência como `discord_lib`, não `discord-lib`, mesmo que a URL do repositório no GitHub use hífen. `import discord-lib::*;` é um erro de sintaxe.
 
-## Adicionando uma dependência
+> [!note] Instalando e gerenciando as `deps`
+> O campo `deps` é onde as bibliotecas são *declaradas*, mas você raramente o edita à mão. O próximo capítulo — [Gerenciamento de pacotes](/book/10-package-management) — é o CLI que o dirige: `glide add` / `glide fetch` para instalar, onde as dependências vivem no disco (`build/deps/` mais um cache endereçado por conteúdo em `~/.glide/`), o lockfile `glide.lock`, e `glide tree` / `glide info` para inspecionar.
 
-Você pode editar `glide.glide` manualmente ou usar o CLI:
+## Estruturando uma biblioteca
 
-```sh
-glide add discord_lib github.com/you/discord-lib v0.1.0
-```
-
-Isso acrescenta a dependência ao seu manifesto. Em seguida, baixe-a:
-
-```sh
-glide fetch
-```
-
-`glide fetch` puxa cada dependência para um cache endereçado por conteúdo (`~/.glide/cache/<sha256>`) e cria um link simbólico em `glide_modules/<dep-name>` apontando para ela. Você commita seu `glide.glide` e `glide.lock` no git; você **não** commita `glide_modules/` (o script de instalação o regenera).
-
-Use a dependência importando o nome do pacote:
-
-```glide
-import discord_lib::*;
-// ou, se os símbolos estão em submódulos:
-import discord_lib::gateway::*;
-import discord_lib::rest::*;
-```
-
-> [!tip] Use uma dependência de caminho enquanto desenvolve sua própria biblioteca
-> Se você está escrevendo uma biblioteca usada por outro projeto local, substitua `Dep::git(...)` por `Dep::path("my_lib", "../my-lib")` durante o desenvolvimento. Você pula o ciclo de commit-tag-fetch e as alterações na biblioteca aparecem imediatamente.
-
-## Publicando uma biblioteca
-
-Quer que outros dependam do seu código? Três passos:
-
-1. **Estrutura**: crie o diretório com este layout (use `glide new mylib --lib`):
+Um pacote de biblioteca é igual a qualquer projeto, menos um `main`. Crie o esqueleto com `glide new mylib --lib`:
 
 ```text
 mylib/
@@ -175,24 +194,9 @@ mylib/
     # ... mais arquivos aqui, importáveis como mylib::other_file
 ```
 
-O nome do arquivo de entrada **deve coincidir com o nome do pacote**. É assim que `import mylib;` encontra o arquivo correto.
+O nome do arquivo de entrada **deve coincidir com o nome do pacote** — é o módulo de topo que um consumidor alcança com `import mylib;`. Arquivos ao lado dele são submódulos (`import mylib::other_file;`).
 
-2. **Publicar**: envie para o GitHub e **crie uma tag** de versão:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-3. **Consumir**: qualquer pessoa pode agora adicionar sua biblioteca:
-
-```sh
-glide add mylib github.com/you/mylib v0.1.0
-glide fetch
-```
-
-> [!note] Sem registro central (por enquanto)
-> Ao contrário de `npm`, `pip` ou `crates.io`, Glide não tem um registro de pacotes. As dependências são baixadas diretamente de URLs git. Isso é intencional por ora (sem ponto central de falha, sem disputa por nomes) — um registro pode surgir mais tarde, conforme o ecossistema cresça.
+Publicar é apenas enviar para o GitHub e criar uma tag de versão; consumir é `glide add` + `glide fetch`. Ambos estão em [Gerenciamento de pacotes](/book/10-package-management).
 
 ## Compilando para produção
 
@@ -208,7 +212,7 @@ glide build --release
 > [!note] No Windows é apenas remoção de símbolos
 > O dead-code GC completo funciona no Linux e no macOS. No Windows (PE/COFF) o toolchain faz apenas a metade de remoção de símbolos, então o ganho de tamanho ali é menor.
 
-Esse binário é **autossuficiente**: não precisa do Glide instalado na máquina de destino. Copie-o para o seu servidor, execute-o, pronto.
+Esse binário é **autossuficiente**: não precisa do Glide instalado na máquina de destino. Copie-o para o seu servidor, execute-o, pronto. (No Linux a compilação padrão é um binário musl estático, então ele roda em qualquer distribuição sem dependências de bibliotecas compartilhadas.)
 
 ### Modos de compilação
 
@@ -228,7 +232,7 @@ glide build --no-std         # objeto freestanding para kernel/embarcado
 
 ### Repassando flags ao compilador C e ao linker
 
-Glide transpila para C e linka através do `zig cc` embutido (clang por baixo), recorrendo a um `gcc`/`clang` do sistema. Você pode repassar flags arbitrárias para essa etapa por três canais — **manifesto < env < CLI**, onde o CLI vence porque entra por último e o `cc` usa a regra "última flag vence":
+Glide transpila para C e linka através de um compilador C — o `gcc`/`clang` do seu sistema por padrão, ou o `zig cc` embutido se você instalou a build autossuficiente `--bundle` (`GLIDE_DEBUG_CC=1` mostra qual backend rodou). Você pode repassar flags arbitrárias para essa etapa por três canais — **manifesto < env < CLI**, onde o CLI vence porque entra por último e o `cc` usa a regra "última flag vence":
 
 ```sh
 # CLI, repetível:
@@ -273,20 +277,7 @@ glide build --release --target=aarch64-apple-darwin   # macOS ARM
 glide build --release --target=x86_64-windows-gnu     # Windows
 ```
 
-O `zig cc` embutido cuida da compilação cruzada — nenhum toolchain adicional precisa ser instalado. Você também pode definir um `target` padrão no manifesto (usado por `glide build`; `glide run` sempre tem como alvo o host, já que precisa executar o resultado localmente).
-
-## Lendo a árvore de dependências
-
-`glide.lock` registra a revisão exata (SHA do commit + hash do conteúdo) de cada dependência que você baixou, de modo que um clone novo resolva para o mesmo código. Commite-o no git assim como `package-lock.json` ou `Cargo.lock`.
-
-Inspecione o que realmente foi baixado:
-
-```sh
-ls glide_modules/         # dependências de nível superior
-ls glide_modules/<dep>    # código-fonte de uma dependência
-```
-
-`glide_modules/` é uma lista plana de links simbólicos para o cache endereçado por conteúdo. Dois projetos que dependem da mesma revisão da mesma biblioteca compartilham uma única cópia no disco.
+Glide cuida da compilação cruzada — ele baixa apenas o sysroot da libc do alvo no primeiro uso, sem nenhum toolchain adicional para instalar. Você também pode definir um `target` padrão no manifesto (usado por `glide build`; `glide run` sempre tem como alvo o host, já que precisa executar o resultado localmente). Compilação cruzada *para* macOS não é suportada — compile essas nativamente em um Mac.
 
 ## Um layout realista de projeto
 
@@ -312,11 +303,11 @@ myservice/
   book/                              # este site, talvez
   static/
   tests/
-  glide_modules/                     # não commitado; populado por glide fetch
-    sqlite/
-    redis/
-    auth_jwt/
-  build/                             # não commitado; saída de glide build
+  build/                             # não commitado; saída de glide build + deps/
+    deps/                            # populado por glide fetch
+      sqlite/
+      redis/
+      auth_jwt/
 ```
 
 Dentro de `main.glide` você veria:
@@ -338,10 +329,10 @@ fn main() -> i32 {
 ## Recap
 
 > [!recap]
-> Um arquivo = um módulo. `import path::to::module::*` traz seus itens `pub` para o escopo. O manifesto `glide.glide` declara o pacote e suas dependências. `glide add` + `glide fetch` instalam as dependências em `glide_modules/`. Publique uma biblioteca enviando para o GitHub e criando uma tag de versão — sem registro. `glide build --release` produz um binário autossuficiente (remoção de símbolos + dead-code GC); `--tiny` descarta o runtime de corrotinas quando não usado, `--no-std` compila bare-metal. Repasse flags de C com `--cflag=`/`--ldflag=` (ou os campos `cflags`/`ldflags` do manifesto), e passe `--target=...` para compilação cruzada.
+> Um arquivo = um módulo, e `fn`/`struct`/`enum`/`trait` compartilham um único namespace por arquivo. Os imports são qualificados-apenas: `import a::b::c;` concede `c::X`, e um nome puro precisa de `::{X}` (seletivo) ou `::*` (curinga) — você precisa importar um tipo antes de usá-lo. Pastas formam pacotes; importe um submódulo diretamente para alcançar seus itens. O manifesto `glide.glide` declara o pacote (`name`, `version`, `bin`, `deps`). `glide build --release` produz um binário autossuficiente (remoção de símbolos + dead-code GC); `--tiny` descarta o runtime de corrotinas quando não usado, `--no-std` compila bare-metal; repasse flags de C com `--cflag=`/`--ldflag=` (ou os campos `cflags`/`ldflags` do manifesto) e faça compilação cruzada com `--target=`.
 
 ## O que vem a seguir
 
-Esse é o núcleo da linguagem e suas ferramentas. Os capítulos seguintes colocam tudo em prática: o próximo — [Um tour pela biblioteca padrão](/book/09-standard-library) — percorre as baterias que o Glide oferece, as APIs que você vai usar no dia a dia.
+As `deps` do manifesto estão declaradas mas ainda não instaladas — o próximo capítulo, [Gerenciamento de pacotes](/book/10-package-management), é o CLI que as puxa do GitHub e as fixa para builds reproduzíveis. Depois disso, [Um tour pela biblioteca padrão](/book/11-standard-library) percorre as baterias que o Glide oferece, as APIs que você vai usar no dia a dia.
 
-Depois disso: [construindo um servidor HTTP](/book/31-http-server), [testes e benchmarks](/book/32-testing-and-benchmarks), e [FFI e escotilhas de escape](/book/33-ffi-and-escape-hatches).
+Mais adiante: [construindo um servidor HTTP](/book/36-http-server), [testes e benchmarks](/book/37-testing-and-benchmarks), e [FFI e escotilhas de escape](/book/38-ffi-and-escape-hatches).

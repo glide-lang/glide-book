@@ -26,7 +26,7 @@ fn main() -> i32 {
     spawn worker(1);
     spawn worker(2);
     spawn worker(3);
-    // espera por elas de alguma forma — veja canais abaixo
+    // espera por elas de alguma forma — veja canais e WaitGroup abaixo
     return 0;
 }
 ```
@@ -140,6 +140,33 @@ fn main() -> i32 {
 
 Três workers compartilham a fila. O primeiro que estiver livre pega o próximo job. Baseado em canais, sem memória compartilhada, sem locks.
 
+## Aguardando o trabalho iniciado: `WaitGroup`
+
+Canais permitem *coletar* resultados, mas às vezes você só precisa esperar até que um lote de corrotinas termine — sem valores a recolher. `stdlib::sync::WaitGroup` é um contador para exatamente isso: `add(n)` antes de iniciar, cada worker chama `done()` ao terminar, e o pai faz `wait()` até o contador chegar a zero.
+
+```glide title="waitgroup.glide"
+import stdlib::sync::*;
+
+fn worker(id: i32, wg: *WaitGroup) {
+    defer wg.done();               // decrementa em todo caminho de saída
+    println!("worker", id, "done");
+}
+
+fn main() -> i32 {
+    let wg: *WaitGroup = WaitGroup::new();
+    defer wg.free();
+
+    wg.add(3);                     // espera três chamadas a done()
+    for w in 1..=3 { spawn worker(w, wg); }
+    wg.wait();                     // bloqueia até os três terminarem
+
+    println!("all workers finished");
+    return 0;
+}
+```
+
+Adicione a contagem total *antes* de iniciar — chamar `add` de dentro de um worker enquanto o pai já está em `wait()` é uma condição de corrida. `defer wg.done()` garante que o decremento ocorra em todo caminho de retorno.
+
 ## Quando você realmente precisa de estado compartilhado
 
 Às vezes um dado genuinamente precisa ser acessado por várias corrotinas — um contador, um cache, um registro. Use `stdlib::sync::Mutex<T>`:
@@ -163,6 +190,8 @@ fn main() -> i32 {
 ```
 
 `m.lock()` bloqueia até o mutex estar livre; `m.get()` / `m.set(v)` leem e escrevem o valor protegido; `m.unlock()` o libera. Lock e unlock vêm em pares — todo `lock()` precisa de um `unlock()` correspondente em todo caminho de saída. Se preferir não controlar isso manualmente, `m.with(fn)` executa uma função enquanto mantém o lock e o libera ao terminar.
+
+Para um simples inteiro compartilhado — um contador, uma flag — `stdlib::sync::Atomic` é mais leve que um mutex: `Atomic::new(0)`, e então as operações lock-free `.load()`, `.store(v)`, `.add(delta)` (retorna o valor *anterior*) e `.cas(expected, desired)` para compare-and-swap.
 
 > [!mistake] Não recorra ao `Mutex` por reflexo
 > Locks são a ferramenta certa às vezes, mas são fonte frequente de deadlocks e contenção. Prefira passar valores por canais; recorra ao `Mutex` só quando os dados genuinamente precisam ser compartilhados por referência.
@@ -189,22 +218,22 @@ import stdlib::bytes::*;
 fn handle(c: *TcpStream) {
     defer c.close();
     let r: !*ByteBuffer = c.read(4096);
-    if !r.ok { return; }
-    let buf: *ByteBuffer = r.val;
-    c.write_buf(buf);        // ecoa os bytes de volta diretamente
-    buf.free();
+    if !r.is_ok() { return; }
+    let buf: *ByteBuffer = r.unwrap();
+    let _ = c.write_buf(buf);   // ecoa os bytes de volta diretamente
+    buf.free();                 // ByteBuffer usa malloc — libere explicitamente
 }
 
 fn main() -> i32 {
     let r: !*TcpListener = TcpListener::bind(8080);
-    if !r.ok { return 1; }
-    let l: *TcpListener = r.val;
+    if !r.is_ok() { return 1; }
+    let l: *TcpListener = r.unwrap();
     defer l.close();
     println!("echo server on :8080");
     while true {
         let ac: !*TcpStream = l.accept();
-        if !ac.ok { continue; }
-        spawn handle(ac.val);     // cada conexão ganha sua própria corrotina
+        if !ac.is_ok() { continue; }
+        spawn handle(ac.unwrap());     // cada conexão ganha sua própria corrotina
     }
     return 0;
 }
@@ -217,7 +246,7 @@ Cada conexão recebida vira sua própria corrotina — o runtime consegue lidar 
 
 ## Onde ir a seguir
 
-Você já sabe iniciar corrotinas, conectá-las com canais e encerrar com prazo definido usando `select!`. O último capítulo — [Módulos e pacotes](/book/08-modules-and-packages) — mostra como organizar múltiplos arquivos em um projeto e incorporar código externo.
+Você já sabe iniciar corrotinas, conectá-las com canais e encerrar com prazo definido usando `select!`. O último capítulo — [Módulos e pacotes](/book/09-modules-and-packages) — mostra como organizar múltiplos arquivos em um projeto e incorporar código externo.
 
 > [!recap]
-> `spawn` cria uma corrotina barata; `spawn_thread` cria uma thread de SO. Corrotinas se comunicam por **canais** (`make_chan(cap)`, `.send`, `.recv`, `.close`). `select!` aguarda o canal que disparar primeiro. `after(ms)` fornece um canal de timeout. Para estado genuinamente compartilhado, `stdlib::sync::Mutex<T>`. O modelo é inspirado no Go: concorrência barata, sem problema de coloração de funções, sem async/await.
+> `spawn` cria uma corrotina barata; `spawn_thread` cria uma thread de SO. Corrotinas se comunicam por **canais** (`make_chan(cap)`, `.send`, `.recv`, `.close`). `select!` aguarda o canal que disparar primeiro. `after(ms)` fornece um canal de timeout. `stdlib::sync::WaitGroup` espera um lote de corrotinas terminar; para estado genuinamente compartilhado, `stdlib::sync::Mutex<T>` (ou `Atomic` para um único inteiro). O modelo é inspirado no Go: concorrência barata, sem problema de coloração de funções, sem async/await.

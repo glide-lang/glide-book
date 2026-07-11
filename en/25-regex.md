@@ -11,7 +11,7 @@ import stdlib::regex::*;
 ```
 
 > [!note]
-> Compilation can fail (a pattern may be malformed), so `Regex::compile` returns `!*Regex`. Searching can find nothing, so `find` returns `?*Match`. Handle both with `.ok`/`.err` and `.has`/`.val` or `match`.
+> Compilation can fail (a pattern may be malformed), so `Regex::compile` returns `!*Regex`. Searching can find nothing, so `find` returns `?*Match`. Handle both with `.is_ok()`/`.unwrap_err()` and `.is_some()`/`.unwrap()` or `match`.
 
 ## At a glance
 
@@ -46,11 +46,11 @@ import stdlib::regex::*;
 
 fn main() -> i32 {
     let r: !*Regex = Regex::compile("(\\d+)-(\\d+)");
-    if !r.ok {
-        println!("bad pattern:", r.err);
+    if !r.is_ok() {
+        println!("bad pattern:", r.unwrap_err());
         return 1;
     }
-    let re: *Regex = r.val;
+    let re: *Regex = r.unwrap();
 
     if re.matches("phone: 555-1234") {
         println!("hit");
@@ -70,13 +70,13 @@ let r: !*Regex = Regex::compile_with("^err", "im");
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    // A malformed pattern surfaces in .err.
+    // A malformed pattern surfaces as the error.
     let bad: !*Regex = Regex::compile("(unclosed");
-    if !bad.ok { println!("err:", bad.err); }       // expected ')'
+    if !bad.is_ok() { println!("err:", bad.unwrap_err()); }  // expected ')'
 
     // Unknown flag.
     let bf: !*Regex = Regex::compile_with("x", "q");
-    if !bf.ok { println!("flagerr:", bf.err); }     // unknown flag in flag string
+    if !bf.is_ok() { println!("flagerr:", bf.unwrap_err()); } // unknown flag in flag string
     return 0;
 }
 ```
@@ -85,7 +85,7 @@ fn main() -> i32 {
 > Backslashes are escaped twice: in Glide source `"\\d+"` is the two characters `\d+` that the regex engine sees. Writing `"\d+"` would be a Glide string escape, not a regex escape.
 
 > [!tip]
-> When you trust a literal pattern, `Regex::compile(pat).val` reads the `ok` value directly. This **panics on a compile error** — only do it for constant patterns you control; for anything dynamic, check `.ok` first.
+> When you trust a literal pattern, `Regex::compile(pat).unwrap()` reads the success value directly. This **panics on a compile error** — only do it for constant patterns you control; for anything dynamic, check `.is_ok()` first.
 
 ### The `Regex` struct
 
@@ -104,7 +104,7 @@ The three `pub` fields are read-only metadata you can inspect after compiling. `
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let re: *Regex = Regex::compile("(?<a>\\d)(?<b>\\d)").val;
+    let re: *Regex = Regex::compile("(?<a>\\d)(?<b>\\d)").unwrap();
     println!("pattern", re.pattern);    // (?<a>\d)(?<b>\d)
     println!("flags", re.flags);        // 0
     println!("n_groups", re.n_groups);  // 2
@@ -123,18 +123,18 @@ fn main() -> i32 {
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let re: *Regex = Regex::compile("\\d+").val;
+    let re: *Regex = Regex::compile("\\d+").unwrap();
     if re.matches("hi 42 there") { println!("matches substring"); } // true
     if !re.matches("nothing")    { println!("no digits"); }         // true
 
-    let rf: *Regex = Regex::compile("[a-z]+").val;
+    let rf: *Regex = Regex::compile("[a-z]+").unwrap();
     if rf.matches_full("hello")        { println!("full ok"); }  // true
     if !rf.matches_full("hello world") { println!("full no"); }  // space/'world' unmatched
     return 0;
 }
 ```
 
-`matches` is `find(s).has`. `matches_full` succeeds only when the first match starts at offset 0 and ends at `s.len()` — it does **not** anchor the pattern, so a leftmost-shorter match can make it return `false` even when a full-length match exists. Anchor explicitly with `^...$` (or `\A...\z`) if you need that.
+`matches` is `find(s).is_some()`. `matches_full` succeeds only when the first match starts at offset 0 and ends at `s.len()` — it does **not** anchor the pattern, so a leftmost-shorter match can make it return `false` even when a full-length match exists. Anchor explicitly with `^...$` (or `\A...\z`) if you need that.
 
 ## Searching and finding
 
@@ -148,7 +148,7 @@ fn main() -> i32 {
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let re: *Regex = Regex::compile("\\d+").val;
+    let re: *Regex = Regex::compile("\\d+").unwrap();
 
     // find_all: every non-overlapping match, with spans.
     let all: *Vector<*Match> = re.find_all("a12 b3 c456");
@@ -159,7 +159,7 @@ fn main() -> i32 {
 
     // find_at: start searching at an offset.
     match re.find_at("a12 b3", 3) {
-        some(m) => println!("from 3:", m.full(), m.start),  // 3 at offset 4
+        some(m) => println!("from 3:", m.full(), m.start),  // 3 at offset 5
         none()  => println!("none"),
     }
 
@@ -203,7 +203,7 @@ pub struct Match {
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let re: *Regex = Regex::compile("(?<year>\\d{4})-(?<month>\\d{2})").val;
+    let re: *Regex = Regex::compile("(?<year>\\d{4})-(?<month>\\d{2})").unwrap();
 
     match re.find("date 2026-05 end") {
         some(m) => {
@@ -228,22 +228,22 @@ import stdlib::regex::*;
 
 fn main() -> i32 {
     // (b)? did not participate when matching just "a".
-    let re: *Regex = Regex::compile("(a)(b)?").val;
+    let re: *Regex = Regex::compile("(a)(b)?").unwrap();
     match re.find("a") {
         some(m) => {
             let g2: ?string = m.group_opt(2);
-            if g2.has { println!("g2 present"); } else { println!("g2 missing"); }
+            if g2.is_some() { println!("g2 present"); } else { println!("g2 missing"); }
             println!("g1", m.group(1));   // a
         }
         none() => println!("no match"),
     }
 
     // (x*) DID participate but captured the empty string.
-    let re2: *Regex = Regex::compile("(a)(x*)").val;
+    let re2: *Regex = Regex::compile("(a)(x*)").unwrap();
     match re2.find("a") {
         some(m) => {
             let g2: ?string = m.group_opt(2);
-            if g2.has { println!("g2 empty-but-present:", g2.val.len()); }  // 0
+            if g2.is_some() { println!("g2 empty-but-present:", g2.unwrap().len()); }  // 0
         }
         none() => {}
     }
@@ -274,15 +274,15 @@ import stdlib::regex::*;
 
 fn main() -> i32 {
     // $$ escapes a literal '$'; $1 is the first group.
-    let price: *Regex = Regex::compile("(\\d+)").val;
+    let price: *Regex = Regex::compile("(\\d+)").unwrap();
     println!(price.replace_all("a5 b6", "$$$1"));     // a$5 b$6
 
     // Reorder groups.
-    let pair: *Regex = Regex::compile("(\\w+)=(\\w+)").val;
+    let pair: *Regex = Regex::compile("(\\w+)=(\\w+)").unwrap();
     println!(pair.replace("k=v rest", "$2:$1"));      // v:k rest
 
     // $0 = whole match. replace touches only the first hit.
-    let w: *Regex = Regex::compile("\\w+").val;
+    let w: *Regex = Regex::compile("\\w+").unwrap();
     println!(w.replace("hi there", "[$0]"));          // [hi] there
     return 0;
 }
@@ -296,7 +296,7 @@ import stdlib::regex::*;
 
 fn main() -> i32 {
     let date: *Regex =
-        Regex::compile("(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})").val;
+        Regex::compile("(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})").unwrap();
     let d: string = "$";
     let repl: string =
         d.concat("{d}/").concat(d).concat("{m}/").concat(d).concat("{y}");
@@ -320,7 +320,7 @@ fn mask(m: *Match) -> string {
 }
 
 fn main() -> i32 {
-    let digits: *Regex = Regex::compile("\\d+").val;
+    let digits: *Regex = Regex::compile("\\d+").unwrap();
     println!(digits.replace_with("card 4242 9999", mask));  // card **** ****
     return 0;
 }
@@ -342,19 +342,19 @@ Splits `s` on every non-overlapping match of the regex, returning the pieces bet
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let sep: *Regex = Regex::compile(",|;").val;
+    let sep: *Regex = Regex::compile(",|;").unwrap();
     let parts: *Vector<string> = sep.split("alpha,beta;gamma");
     for let i: i32 = 0; i < parts.len(); i++ {
         println!("part", i, parts.get(i));     // alpha / beta / gamma
     }
 
     // \s+ collapses runs of whitespace into single separators.
-    let ws: *Regex = Regex::compile("\\s+").val;
+    let ws: *Regex = Regex::compile("\\s+").unwrap();
     let words: *Vector<string> = ws.split("the   quick  fox");
     println!("nwords", words.len());           // 3
 
     // No match -> single-element vector (the whole string).
-    let z: *Regex = Regex::compile("z").val;
+    let z: *Regex = Regex::compile("z").unwrap();
     let one: *Vector<string> = z.split("abc");
     println!("one", one.len(), one.get(0));    // 1  abc
     return 0;
@@ -370,9 +370,9 @@ One-shot helpers that compile the pattern on every call. Prefer keeping a `*Rege
 
 | Function | Signature | Description |
 | --- | --- | --- |
-| `regex_matches` | `fn regex_matches(pat: string, s: string) -> bool` | `Regex::compile(pat).val.matches(s)`; `false` on bad pattern. |
-| `regex_find` | `fn regex_find(pat: string, s: string) -> ?*Match` | `Regex::compile(pat).val.find(s)`; `none()` on bad pattern. |
-| `regex_replace_all` | `fn regex_replace_all(pat: string, s: string, repl: string) -> string` | `Regex::compile(pat).val.replace_all(s, repl)`; returns `s` on bad pattern. |
+| `regex_matches` | `fn regex_matches(pat: string, s: string) -> bool` | `Regex::compile(pat).unwrap().matches(s)`; `false` on bad pattern. |
+| `regex_find` | `fn regex_find(pat: string, s: string) -> ?*Match` | `Regex::compile(pat).unwrap().find(s)`; `none()` on bad pattern. |
+| `regex_replace_all` | `fn regex_replace_all(pat: string, s: string, repl: string) -> string` | `Regex::compile(pat).unwrap().replace_all(s, repl)`; returns `s` on bad pattern. |
 
 ```glide
 import stdlib::regex::*;
@@ -385,7 +385,7 @@ fn main() -> i32 {
         none()  => {},
     }
 
-    println!(regex_replace_all("a1b2c3", "\\d", "#"));  // a#b#c#
+    println!(regex_replace_all("\\d", "a1b2c3", "#"));  // a#b#c#
 
     // Bad pattern: silently returns false / none() / the input.
     if !regex_matches("(unclosed", "x") { println!("bad pattern swallowed"); }
@@ -394,7 +394,7 @@ fn main() -> i32 {
 ```
 
 > [!mistake]
-> These helpers silently swallow a compile error (returning `false`/`none()`/the input). If a pattern may be malformed — e.g. it came from user input — compile it with `Regex::compile` and check `.ok` instead.
+> These helpers silently swallow a compile error (returning `false`/`none()`/the input). If a pattern may be malformed — e.g. it came from user input — compile it with `Regex::compile` and check `.is_ok()` instead.
 
 ## Supported syntax
 
@@ -433,17 +433,14 @@ Predefined classes (usable bare or inside `[...]`):
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let hex: *Regex = Regex::compile("[0-9a-fA-F]+").val;
-    println!(hex.find("DEADbeef!").val.full());    // DEADbeef
+    let hex: *Regex = Regex::compile("[0-9a-fA-F]+").unwrap();
+    println!(hex.find("DEADbeef!").unwrap().full());    // DEADbeef
 
-    let neg: *Regex = Regex::compile("[^aeiou ]+").val;
-    println!(neg.find("the fox").val.full());      // th
+    let neg: *Regex = Regex::compile("[^aeiou ]+").unwrap();
+    println!(neg.find("the fox").unwrap().full());      // th
 
-    let byte: *Regex = Regex::compile("\\x41\\x42").val;  // matches "AB"
-    if byte.matches("xABy") { println!("hex byte ok"); }
-
-    let mix: *Regex = Regex::compile("[\\d.]+").val;       // digits or dot
-    println!(mix.find("v3.14!").val.full());               // 3.14
+    let mix: *Regex = Regex::compile("[\\d.]+").unwrap();       // digits or dot
+    println!(mix.find("v3.14!").unwrap().full());               // 3.14
     return 0;
 }
 ```
@@ -468,21 +465,21 @@ Quantifiers are greedy by default; appending `?` makes them lazy. The `U` flag (
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let greedy: *Regex = Regex::compile("<.+>").val;
-    println!(greedy.find("<a><b>").val.full());     // <a><b>
+    let greedy: *Regex = Regex::compile("<.+>").unwrap();
+    println!(greedy.find("<a><b>").unwrap().full());     // <a><b>
 
-    let lazy: *Regex = Regex::compile("<.+?>").val;
-    println!(lazy.find("<a><b>").val.full());        // <a>
+    let lazy: *Regex = Regex::compile("<.+?>").unwrap();
+    println!(lazy.find("<a><b>").unwrap().full());        // <a>
 
-    let bounded: *Regex = Regex::compile("a{2,3}").val;
-    println!(bounded.find("aaaa").val.full());       // aaa
+    let bounded: *Regex = Regex::compile("a{2,3}").unwrap();
+    println!(bounded.find("aaaa").unwrap().full());       // aaa
 
-    let exact: *Regex = Regex::compile("\\d{3}").val;
-    println!(exact.find("12345").val.full());        // 123
+    let exact: *Regex = Regex::compile("\\d{3}").unwrap();
+    println!(exact.find("12345").unwrap().full());        // 123
 
     // The U flag flips default greediness: <.+> behaves like <.+?>.
-    let ung: *Regex = Regex::compile_with("<.+>", "U").val;
-    println!(ung.find("<a><b>").val.full());         // <a>
+    let ung: *Regex = Regex::compile_with("<.+>", "U").unwrap();
+    println!(ung.find("<a><b>").unwrap().full());         // <a>
     return 0;
 }
 ```
@@ -503,20 +500,20 @@ fn main() -> i32 {
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let alt: *Regex = Regex::compile("cat|dog|bird").val;
-    println!(alt.find("I have a dog").val.full());   // dog
+    let alt: *Regex = Regex::compile("cat|dog|bird").unwrap();
+    println!(alt.find("I have a dog").unwrap().full());   // dog
 
-    let anch: *Regex = Regex::compile("^\\d+$").val;
+    let anch: *Regex = Regex::compile("^\\d+$").unwrap();
     if anch.matches("12345")  { println!("all digits"); }
     if !anch.matches("12a45") { println!("not all"); }
 
     // \b: whole word, not a substring.
-    let word: *Regex = Regex::compile("\\bcat\\b").val;
+    let word: *Regex = Regex::compile("\\bcat\\b").unwrap();
     if word.matches("a cat sat")  { println!("whole word"); }
     if !word.matches("category")  { println!("no substring"); }
 
     // m flag: ^ matches after each newline.
-    let ml: *Regex = Regex::compile_with("^x", "m").val;
+    let ml: *Regex = Regex::compile_with("^x", "m").unwrap();
     let hits: *Vector<*Match> = ml.find_all("ax\nx\nx");
     println!("ml hits", hits.len());                 // 2
     return 0;
@@ -547,23 +544,23 @@ import stdlib::regex::*;
 
 fn main() -> i32 {
     // Positive lookahead: foo only when followed by bar (bar not consumed).
-    let la: *Regex = Regex::compile("foo(?=bar)").val;
-    println!(la.find("foobar").val.full());        // foo
+    let la: *Regex = Regex::compile("foo(?=bar)").unwrap();
+    println!(la.find("foobar").unwrap().full());        // foo
 
     // Negative lookahead.
-    let nla: *Regex = Regex::compile("\\d+(?!px)").val;
+    let nla: *Regex = Regex::compile("\\d+(?!px)").unwrap();
     if nla.matches("10em") { println!("nla ok"); }
 
     // Lookbehind: digits preceded by '$'.
-    let lb: *Regex = Regex::compile("(?<=\\$)\\d+").val;
-    println!(lb.find("price $42 yen").val.full());  // 42
+    let lb: *Regex = Regex::compile("(?<=\\$)\\d+").unwrap();
+    println!(lb.find("price $42 yen").unwrap().full());  // 42
 
     // Backreference: a doubled word.
-    let dup: *Regex = Regex::compile("\\b(\\w+)\\s+\\1\\b").val;
+    let dup: *Regex = Regex::compile("\\b(\\w+)\\s+\\1\\b").unwrap();
     if dup.matches("the the cat") { println!("dup"); }
 
     // Named backreference: matching open/close tags.
-    let tag: *Regex = Regex::compile("<(?<t>\\w+)>.*?</\\k<t>>").val;
+    let tag: *Regex = Regex::compile("<(?<t>\\w+)>.*?</\\k<t>>").unwrap();
     if tag.matches("<b>hi</b>") { println!("tag ok"); }
     return 0;
 }
@@ -589,12 +586,12 @@ import stdlib::regex::*;
 
 fn main() -> i32 {
     // (?i:...) — case-insensitive only inside the group.
-    let scoped: *Regex = Regex::compile("(?i:hello) world").val;
+    let scoped: *Regex = Regex::compile("(?i:hello) world").unwrap();
     if scoped.matches("HELLO world")   { println!("scoped i"); }
     if !scoped.matches("HELLO WORLD")  { println!("outside still sensitive"); }
 
     // (?x) — extended: whitespace and # comments ignored.
-    let ext: *Regex = Regex::compile("(?x) \\d+  # the number \n -  \\d+").val;
+    let ext: *Regex = Regex::compile("(?x) \\d+  # the number \n -  \\d+").unwrap();
     if ext.matches("12-34") { println!("extended ok"); }
     return 0;
 }
@@ -605,7 +602,7 @@ import stdlib::regex::*;
 
 fn main() -> i32 {
     // Inline flags at top level + lookahead.
-    let re: *Regex = Regex::compile("(?i)foo(?=bar)").val;
+    let re: *Regex = Regex::compile("(?i)foo(?=bar)").unwrap();
     if re.matches("FOObar") { println!("lookahead ok"); }
     return 0;
 }
@@ -666,7 +663,7 @@ The flag bits are `OR`-able, so you can test `re.flags`:
 import stdlib::regex::*;
 
 fn main() -> i32 {
-    let re: *Regex = Regex::compile_with("abc", "is").val;
+    let re: *Regex = Regex::compile_with("abc", "is").unwrap();
     if (re.flags & RX_FLAG_I) != 0 { println!("case-insensitive"); }
     if (re.flags & RX_FLAG_S) != 0 { println!("dot-all"); }
     return 0;
@@ -693,11 +690,11 @@ Documented honestly so you do not reach for features that silently behave differ
 | `${name}` replacement token as a bare Glide string literal | Collides with Glide string interpolation — see the callout under [Replacing](#replacing). |
 
 > [!note]
-> Compilation rejects truly malformed patterns (unbalanced `(`/`[`, dangling quantifiers, bad `\x`, trailing `\`). Constructs that merely aren't supported (e.g. `(?>...)`) generally fail to parse with a generic error rather than being silently accepted — always check `.ok` when accepting patterns from outside your program.
+> Compilation rejects truly malformed patterns (unbalanced `(`/`[`, dangling quantifiers, bad `\x`, trailing `\`). Constructs that merely aren't supported (e.g. `(?>...)`) generally fail to parse with a generic error rather than being silently accepted — always check `.is_ok()` when accepting patterns from outside your program.
 
 ## See also
 
-- [strings](02-strings.md) — `split`, `contains`, `substring`, `to_lower` for non-regex text work (cheaper when you don't need a pattern).
-- [vectors](03-vectors.md) — the `*Vector<*Match>` / `*Vector<string>` returned by `find_all` / `split`.
-- [collections](04-collections.md) — the `HashMap` that backs the named-group name→index table.
-- [prelude](01-prelude.md) — the `?*Match` / `!*Regex` (`some`/`none`/`ok`/`err`) conventions used throughout.
+- [strings](/book/13-strings) — `split`, `contains`, `substring`, `to_lower` for non-regex text work (cheaper when you don't need a pattern).
+- [vectors](/book/14-vectors) — the `*Vector<*Match>` / `*Vector<string>` returned by `find_all` / `split`.
+- [collections](/book/16-collections) — the `HashMap` that backs the named-group name→index table.
+- [prelude](/book/12-prelude) — the `?*Match` / `!*Regex` (`some`/`none`/`ok`/`err`) conventions used throughout.

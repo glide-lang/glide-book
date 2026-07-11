@@ -198,7 +198,7 @@ fn main() -> i32 {
     // Padrão quando não definida OU não analisável, em uma única expressão.
     let port: i32 = port_from_env() ?? 8080;
 
-    let host: string = env_get("HOST");
+    let mut host: string = env_get("HOST");
     if host.eq("") { host = "127.0.0.1"; }   // padrão para string
 
     println!("listening on", host, port);
@@ -217,7 +217,7 @@ fn main() -> i32 {
 Ambos os mutadores retornam o tipo resultado sem payload `!`. Erros são raros e
 têm origem no SO — tipicamente um nome inválido (p. ex., um que contenha `=`)
 ou um limite do sistema. Propague com `?` em uma função `!T`, ou inspecione
-`.ok` / `.err`.
+com `.is_ok()` / `.is_err()` e leia a mensagem via `.unwrap_err()`.
 
 | Função | Assinatura | Descrição |
 | --- | --- | --- |
@@ -258,15 +258,15 @@ import stdlib::io::*;   // eprintln
 
 fn main() -> i32 {
     let r: ! = env_set("GLIDE_DOC_DEMO", "1");
-    if !r.ok {
-        eprintln(r.err);
+    if r.is_err() {
+        eprintln(r.unwrap_err());
         return 1;
     }
     println!("set:", env_get("GLIDE_DOC_DEMO"));   // "1"
     println!("has:", env_has("GLIDE_DOC_DEMO"));   // true
 
     let u: ! = env_unset("GLIDE_DOC_DEMO");
-    if !u.ok { eprintln(u.err); return 1; }
+    if u.is_err() { eprintln(u.unwrap_err()); return 1; }
     println!("has after unset:", env_has("GLIDE_DOC_DEMO"));  // false
     return 0;
 }

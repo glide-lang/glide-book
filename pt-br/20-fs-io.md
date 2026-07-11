@@ -1,381 +1,376 @@
-<!-- desc: Referência da biblioteca padrão para stdlib::fs (arquivos, diretórios, caminhos, I/O binário) e stdlib::io (leitura de stdin/stdout/stderr por linha e por byte). -->
+<!-- desc: Referência da biblioteca padrão para stdlib::fs — a API falível de arquivos/diretórios (File, OpenOptions, Metadata, read_dir, seek) construída sobre stdlib::errors, mais os auxiliares legados fs_* — e stdlib::io (leitura de stdin/stdout/stderr por linha e por byte). -->
 
 # Sistema de Arquivos & I/O
 
-O módulo `stdlib::fs` envolve as primitivas de arquivo do runtime C em auxiliares Glide mais seguros (listagens ordenadas, retornos `Vector<string>`, remoção de newlines finais, leituras seguras para binários). O módulo `stdlib::io` cobre leituras de stdin, gravações brutas em stdout, flush e logging em stderr — as partes que as macros `print!` / `println!` não alcançam.
+O módulo `stdlib::fs` é a porta do Glide para o sistema de arquivos. Ele vem em duas camadas:
+
+- **Funções livres falíveis** — `fs::read_to_string`, `fs::write`, `fs::read_dir`, `fs::metadata`, `fs::rename`, … — cada uma retorna um [`!T`](/book/04-errors-as-values) cujo erro flui pelo modelo central de [`stdlib::errors`](/book/04-errors-as-values), então um handler enxerga o *tipo* da falha (`NotFound`, `PermissionDenied`, …) e a sua *origem* (operação + caminho + código do SO).
+- **Tipos com métodos** para trabalho incremental: `File` (open/read/write/seek/close), `OpenOptions` (um builder de abertura), `Metadata`/`Permissions`, e `DirEntry`/`ReadDir`.
+
+Tudo é **seguro para binário**: leituras e gravações usam comprimentos de byte reais, então um `0x00` embutido nunca trunca seus dados. `File::read_to_end` acumula em um [`ByteBuffer`](/book/13-strings) que dobra de capacidade.
+
+O módulo `stdlib::io` cobre as partes que as macros `print!` / `println!` não alcançam: leituras de stdin, gravações brutas em stdout, flush e logging em stderr.
 
 ## Importação
 
 ```glide
-import stdlib::fs::*;   // arquivos, diretórios, caminhos
-import stdlib::io::*;   // stdin / stdout / stderr
+import stdlib::fs;            // qualificado: fs::read_to_string, fs::File, …
+import stdlib::errors::*;     // ErrorKind, kind_of, Error — para inspecionar falhas
+import stdlib::io::*;         // stdin / stdout / stderr; também eprintln
 ```
 
-Os dois módulos são independentes; importe apenas o que for usar. Note que `eprintln` vive em `stdlib::io`, então qualquer programa de arquivo que registra erros precisa das duas importações.
+Importe `stdlib::fs` **qualificado** para que a nova API se leia como `fs::write`, `fs::metadata`, `fs::File::create`. Os tipos enum que ele exporta (`SeekFrom`, `FileType`) ficam utilizáveis sem prefixo assim que `stdlib::fs` é importado. Traga `stdlib::errors::*` apenas quando for inspecionar o tipo de um erro.
 
 > [!note]
-> Quase toda função `fs_*` reporta falha por meio de um sentinela em vez de um `!T`: leituras retornam `""`, predicados retornam `false`, e `fs_size` retorna `-1`. Verifique o sentinela (ou chame `fs_exists` antes) quando precisar distinguir "ausente" de "vazio". O único `!T` em qualquer um dos módulos é [`read_int`](#read_int).
+> Uma chamada que falha retorna `err(...)` carregando uma **string de erro canônica**, não um ponteiro bruto. Inspecione um resultado com `.is_ok()` / `.is_err()`, extraia o valor com `.unwrap()` (que **entra em pânico** em caso de falha), leia a mensagem com `.unwrap_err()`, ou propague com `?`. Os antigos campos `.ok` / `.val` / `.err` foram removidos. Veja [Erros como valores](/book/04-errors-as-values).
 
 ### Superfície pública de relance
 
-| Módulo | Itens |
+| Grupo | Itens |
 | --- | --- |
-| `stdlib::fs` | `fs_read` · `fs_read_or_default` · `fs_read_lines` · `fs_lines_count` · `fs_write` · `fs_exists` · `fs_is_dir` · `fs_size` · `fs_list` · `fs_list_rec` · `fs_basename` · `fs_extension` · `fs_mkdir_p` · `fs_remove_file` · `fs_remove_dir_rec` · `fs_copy_file` · `fs_copy_dir_rec` · `fs_symlink` · `fs_read_bytes` · `fs_write_bytes` · `fs_write_slice` |
+| Arquivo inteiro | `read` · `read_to_string` · `write` · `write_bytes` · `append` · `copy` |
+| Existência / metadados | `exists` · `try_exists` · `metadata` · `symlink_metadata` · `set_permissions` |
+| Arquivos | `File` (`open`/`create`/`create_new`/`options`) · `OpenOptions` · traits `Read` / `Write` |
+| Diretórios | `read_dir` · `create_dir` · `create_dir_all` · `remove_dir` · `remove_dir_all` · `DirEntry` · `ReadDir` |
+| Links / mover | `rename` · `remove_file` · `hard_link` · `symlink` · `read_link` · `canonicalize` |
+| Caminhos (puros) | `file_name` · `parent` · `extension` · `file_stem` · `is_absolute` · `join` · `path!` |
+| Enums / structs | `FileType` · `SeekFrom` · `Metadata` · `Permissions` |
 | `stdlib::io` | `read_line` · `read_int` · `read_bytes` · `prompt` · `read_yes_no` · `io_write` · `io_write_bytes` · `flush` · `eprintln` |
 
-Ambos os módulos expõem apenas funções livres — sem structs, enums ou traits públicos. Os externs `__glide_*` / `read_file` / `write_file` sobre os quais são construídos são privados ao módulo; o código do usuário sempre passa pelos invólucros `fs_*` / `io_*`.
+Os auxiliares legados `fs_*` (com prefixo) das versões anteriores do Glide ainda existem e são cobertos [no final](#auxiliares-legados-fs_); código novo deve preferir a API falível acima.
 
 ---
 
-## Lendo arquivos
+## Lendo & escrevendo arquivos inteiros
 
-### `fs_read` / `fs_read_or_default`
+As funções de uma tacada cobrem 90% dos casos: sugar um arquivo para uma string ou bytes, ou gravar um buffer inteiro de uma vez.
 
 ```glide
-pub fn fs_read(path: string) -> string
-pub fn fs_read_or_default(path: string, fallback: string) -> string
+pub fn read(path: string) -> !*ByteBuffer          // bytes brutos
+pub fn read_to_string(path: string) -> !string     // texto
+pub fn write(path: string, content: string) -> !   // cria/substitui
+pub fn write_bytes(path: string, buf: *ByteBuffer) -> !
+pub fn append(path: string, content: string) -> !  // cria se ausente, grava no fim
+pub fn copy(src: string, dst: string) -> !i64      // -> bytes copiados
 ```
 
-`fs_read` retorna o arquivo inteiro como uma string no heap, ou `""` em qualquer erro (arquivo ausente, permissão negada). Como tanto "ausente" quanto "vazio" colapsam para `""`, use `fs_read_or_default` quando precisar de um fallback real — ele verifica a existência antes e só retorna `fallback` quando o arquivo está ausente (um arquivo que existe mas está vazio ainda produz `""`).
-
-Este é o padrão canônico de "ler um arquivo de configuração": grava um padrão quando o arquivo está ausente, depois lê e analisa linha por linha.
+`write` e `append` retornam `!` — um resultado sem valor que é `ok()` ou um erro. Encadeie-os com `?` dentro de uma função que também retorna `!`:
 
 ```glide
-import stdlib::fs::*;
+import stdlib::fs;
+
+fn build_report() -> ! {
+    fs::write("report.txt", "line 1\n")?;
+    fs::append("report.txt", "line 2\n")?;
+
+    let body: string = fs::read_to_string("report.txt")?;
+    println!("report is ${body.len()} bytes");
+
+    let n: i64 = fs::copy("report.txt", "report.bak")?;
+    println!("backed up ${n} bytes");
+
+    fs::remove_file("report.txt")?;
+    fs::remove_file("report.bak")?;
+    return ok();
+}
+
+fn main() -> ! {
+    return build_report();
+}
+```
+
+Um `fn main() -> !` é permitido: se o programa terminar com um erro não tratado, o runtime o reporta e sai com código diferente de zero. Note que `read_to_string` retorna uma `string` simples, que é [auto-liberada](/book/05-memory-model) no fim do escopo — você nunca chama `.free()` nela.
+
+> [!tip]
+> `read_to_string` lê até o fim do arquivo com um buffer que dobra, então um log crescendo ou um pipe de tamanho desconhecido funcionam bem. Para payloads binários (imagens, arquivos compactados) use `fs::read`, que devolve um `*ByteBuffer` que você mesmo libera.
+
+---
+
+## Tratando erros
+
+O erro dentro de um `!T` é uma string canônica como `fs: open: NotFound: no such file or directory [cfg.toml] (os:2)`. Você raramente a analisa à mão — `stdlib::errors` oferece dois decodificadores.
+
+`kind_of` extrai apenas o `ErrorKind` (`NotFound`, `PermissionDenied`, `AlreadyExists`, `IsADirectory`, `UnexpectedEof`, …), ideal para um `match` rápido. `Error::of` decodifica tudo em campos (`.kind()`, `.op()`, `.path()`, `.message()`, `.os_code()`).
+
+```glide
+import stdlib::fs;
+import stdlib::errors::*;
 import stdlib::io::*;
 
 fn main() -> i32 {
-    let path: string = "app.conf";
-
-    // Distingue ausente de vazio.
-    if !fs_exists(path) {
-        eprintln("no config; writing a default");
-        fs_write(path, "verbose=false\nport=8080\n");
+    let r: !string = fs::read_to_string("cfg.toml");
+    if r.is_ok() {
+        println!(r.unwrap());
+        return 0;
     }
 
-    let body: string = fs_read(path);
-    if body.eq("") {
-        eprintln("config missing or empty");
-        return 1;
-    }
-
-    // Analisa linhas simples no formato chave=valor.
-    let lines: *Vector<string> = body.split("\n");
-    defer lines.free();
-    for let i: i32 = 0; i < lines.len(); i++ {
-        let line: string = lines.get(i).trim();
-        if line.eq("") { continue; }
-        if line.starts_with("#") { continue; }
-        let kv: *Vector<string> = line.split("=");
-        defer kv.free();
-        if kv.len() == 2 {
-            println!("key:", kv.get(0).trim(), "value:", kv.get(1).trim());
+    // Ramifica pelo tipo da falha.
+    let msg: string = r.unwrap_err();
+    match kind_of(msg) {
+        NotFound => { eprintln("no config; run `myapp init` first"); }
+        PermissionDenied => { eprintln("cannot read config: permission denied"); }
+        _ => {
+            // Decodificação estruturada completa quando você precisa dos detalhes.
+            let e: *Error = Error::of(msg);
+            eprintln(format!("config error during ${e.op()}: ${e.message()}"));
+            e.free();
         }
     }
-
-    // Variante com fallback: nunca dá erro para arquivo ausente.
-    let raw: string = fs_read_or_default("missing.conf", "default=1\n");
-    println!("fallback length:", raw.len());
-    return 0;
+    return 1;
 }
 ```
 
 > [!mistake]
-> `fs_read` trunca no primeiro byte `0x00` (passa pelo caminho de string C). Para dados binários, use [`fs_read_bytes`](#fs_read_bytes--fs_write_bytes--fs_write_slice).
-
-> [!tip]
-> Recorra a `fs_read_or_default` apenas quando "ausente" deve escolher um valor diferente de "vazio". Se ambos devem se comportar da mesma forma, `fs_read` simples com uma verificação `.eq("")` economiza um `stat`.
-
-### `fs_read_lines` / `fs_lines_count`
-
-```glide
-pub fn fs_read_lines(path: string) -> *Vector<string>
-pub fn fs_lines_count(path: string) -> i32
-```
-
-`fs_read_lines` lê `path` e divide em `\n`, descartando a entrada vazia final causada por um newline final — assim `len()` corresponde à contagem intuitiva de linhas. `fs_lines_count` retorna essa mesma contagem sem alocar um vetor (varre em busca de `\n`, mais um se o arquivo for não vazio e não terminado em newline); retorna `0` para arquivos vazios ou ausentes. Um arquivo ausente também produz um vetor vazio de `fs_read_lines` — sem erro, sem crash.
-
-```glide
-import stdlib::fs::*;
-import stdlib::io::*;
-
-fn main() -> i32 {
-    fs_write("words.txt", "alpha\nbeta\ngamma\n");
-
-    let lines: *Vector<string> = fs_read_lines("words.txt");
-    defer lines.free();
-    println!("got", lines.len(), "lines");   // 3, não 4 — "" final descartado
-    for let i: i32 = 0; i < lines.len(); i++ {
-        let w: string = lines.get(i).trim();
-        if w.len() >= 5 { println!(w); }     // "alpha", "gamma"
-    }
-
-    let n: i32 = fs_lines_count("words.txt");
-    println!("lines_count:", n);             // 3
-
-    // Arquivo ausente -> 0 / vetor vazio, sem crash.
-    let missing: *Vector<string> = fs_read_lines("nope.txt");
-    defer missing.free();
-    println!("missing len:", missing.len(), "count:", fs_lines_count("nope.txt"));
-    return 0;
-}
-```
-
-O vetor retornado é um `*Vector<string>` bruto — libere-o (ou use `defer .free()`) quando terminar.
-
-> [!tip]
-> Quando você só precisa da contagem (barra de progresso, verificação de sanidade), `fs_lines_count` ignora a alocação do vetor que `fs_read_lines(path).len()` incorreria. Ainda lê o arquivo inteiro uma vez, então não é gratuito — apenas mais barato.
-
----
-
-## Escrevendo arquivos
-
-### `fs_write`
-
-```glide
-pub fn fs_write(path: string, content: string) -> bool
-```
-
-Grava `content` em `path` no modo binário (`"wb"`), substituindo qualquer arquivo existente. Retorna `true` somente quando todos os bytes foram gravados. O número de bytes gravados é `content.len()` medido como string C, então um `0x00` embutido trunca a saída — use [`fs_write_bytes`](#fs_read_bytes--fs_write_bytes--fs_write_slice) para payloads binários.
-
-```glide
-import stdlib::fs::*;
-import stdlib::io::*;
-
-fn main() -> i32 {
-    if !fs_write("out.txt", "hello\n") {
-        eprintln("write failed");
-        return 1;
-    }
-    return 0;
-}
-```
+> `.unwrap()` em um erro **aborta o programa** — é para casos que você já provou que não podem falhar (ou onde travar é a resposta certa). Para se recuperar, teste `.is_ok()` antes, forneça um padrão com `.unwrap_or(x)`, ou propague com `?`. O antigo fallback silencioso para zero do Glide sumiu.
 
 > [!note]
-> `fs_write` **não** cria diretórios pai ausentes. `fs_write("a/b/c.txt", ...)` falha se `a/b` não existir — chame [`fs_mkdir_p("a/b")`](#fs_mkdir_p) antes.
+> Um `*Error` decodificado por `Error::of` é alocado no heap — libere-o com `.free()` quando terminar. A *string* de erro que você obteve de `.unwrap_err()` é auto-liberada como qualquer string.
 
 ---
 
-## Existência, tamanho e tipo
+## Arquivos & opções de abertura
 
-| Função | Assinatura | Descrição |
+Para trabalho incremental — ler um cabeçalho, dar seek, anexar em um loop — abra um `File`. `File::open` lê, `File::create` trunca-ou-cria para escrita, e `File::create_new` falha se o arquivo já existir (atômico, sem corrida verifica-depois-cria). Feche-o com `.close()`; o idioma é `defer f.close();` logo após abrir.
+
+`OpenOptions` é o builder para todo o resto — leitura+escrita, modo append, criar-sem-truncar:
+
+```glide
+pub fn read(self, v: bool) -> *OpenOptions       // e write / append /
+pub fn truncate(self, v: bool) -> *OpenOptions   //     create / create_new
+pub fn open(self, path: string) -> !*File
+```
+
+`File` implementa as traits `Read` e `Write`, mais `write_all` (repete até cada byte cair), `read_to_end` / `read_to_string` / `read_exact`, e `seek`:
+
+```glide
+import stdlib::fs;
+import stdlib::io::*;
+
+fn demo() -> ! {
+    // Grava, depois lê de volta por um handle explícito.
+    let f = fs::File::create("data.bin")?;
+    f.write_all("abcdefghij")?;
+    f.sync_all()?;                 // força para o disco
+    f.close();
+
+    let g = fs::OpenOptions::new().read(true).open("data.bin")?;
+    defer g.close();
+
+    g.seek(SeekFrom::End(-3))?;    // 3 bytes antes do fim
+    let tail: string = g.read_to_string()?;
+    println!("tail=${tail}");      // "hij"
+
+    g.seek(SeekFrom::Start(0))?;   // rebobina
+    let all: string = g.read_to_string()?;
+    println!("all=${all}");        // "abcdefghij"
+
+    fs::remove_file("data.bin")?;
+    return ok();
+}
+
+fn main() -> ! {
+    return demo();
+}
+```
+
+`seek` recebe um `SeekFrom`: `SeekFrom::Start(n)` (absoluto), `SeekFrom::Current(n)` (relativo), ou `SeekFrom::End(n)` (a partir do fim, negativo para voltar). `stream_position()` é `seek(SeekFrom::Current(0))`. `set_len(n)` trunca ou estende com zeros o arquivo.
+
+> [!tip]
+> Para anexar a um log sem truncá-lo, abra com o builder: `fs::OpenOptions::new().write(true).append(true).create(true).open("log.txt")`. O `fs::append` de uma tacada faz exatamente isso para uma única gravação.
+
+---
+
+## Existência & metadados
+
+`fs::exists(path)` é um booleano rápido (seguindo links). Quando você precisa distinguir "não existe" de "não deu para verificar" (ex.: sem permissão em um pai), use `try_exists`, que retorna `!bool`.
+
+`fs::metadata` segue symlinks e descreve o alvo; `fs::symlink_metadata` descreve o próprio link. Um `Metadata` reporta o tamanho, o tipo, as permissões e os timestamps:
+
+| Método | Retorna | Notas |
 | --- | --- | --- |
-| `fs_exists` | `fn fs_exists(path: string) -> bool` | `true` se `path` pode ser aberto para leitura. `false` para ausente ou ilegível. |
-| `fs_is_dir` | `fn fs_is_dir(path: string) -> bool` | `true` somente se `path` é um diretório existente (distingue diretório de arquivo). |
-| `fs_size` | `fn fs_size(path: string) -> i64` | Tamanho do arquivo em bytes; `-1` se o caminho está ausente ou `stat` falha. Uma syscall stat, sem abertura. |
+| `len()` / `size()` | `i64` | tamanho do conteúdo em bytes |
+| `file_type()` | `FileType` | `is_file()` / `is_dir()` / `is_symlink()` nele |
+| `is_file()` / `is_dir()` / `is_symlink()` | `bool` | atalhos |
+| `permissions()` | `*Permissions` | `.mode()`, `.readonly()`, `.set_readonly(b)` — libere-o |
+| `readonly()` | `bool` | nenhum bit de escrita ligado |
+| `modified()` / `accessed()` / `created()` | [`Time`](/book/19-time) | timestamps do sistema de arquivos |
 
 ```glide
-import stdlib::fs::*;
+import stdlib::fs;
 import stdlib::io::*;
 
-fn main() -> i32 {
-    fs_write("favicon.ico", "icon-bytes");
+fn inspect() -> ! {
+    fs::write("note.txt", "0123456789")?;
 
-    if fs_exists("favicon.ico") { println!("exists"); }
-    if fs_is_dir(".") { println!("cwd is a dir"); }
-    if !fs_is_dir("favicon.ico") { println!("favicon is a file, not a dir"); }
+    let m = fs::metadata("note.txt")?;
+    println!("size=${m.len()} file=${m.is_file()} dir=${m.is_dir()} ro=${m.readonly()}");
 
-    let n: i64 = fs_size("favicon.ico");
-    if n > 0 { println!("serve it,", n, "bytes"); }
+    let p = m.permissions();
+    println!("mode=${p.mode()}");   // 420 == 0o644
+    p.free();
+    m.free();
 
-    let missing: i64 = fs_size("does-not-exist");
-    if missing == -1 { println!("size of missing path is -1"); }
-    return 0;
+    fs::remove_file("note.txt")?;
+    return ok();
 }
-```
 
-> [!tip]
-> `fs_exists` abre o caminho com `fopen(..., "rb")`, então é `false` para um diretório em algumas plataformas — mas `fs_size` e `fs_is_dir` usam `stat` e funcionam para ambos. Use `fs_is_dir` para distinguir arquivos de diretórios, e `fs_size >= 0` como um "exists" baseado em stat que também cobre diretórios.
-
----
-
-## Listando diretórios
-
-### `fs_list`
-
-```glide
-pub fn fs_list(dir: string, suffix: string) -> *Vector<string>
-```
-
-Lista nomes de arquivo diretamente sob `dir` (sem recursão). Retorna **apenas nomes**, não caminhos completos, ordenados de forma ascendente para saída estável. Filtra por `suffix` (ex.: `".glide"`); passe `""` para manter todos. Diretórios são excluídos; no POSIX, entradas com prefixo de ponto também são ignoradas. Um diretório ausente produz um vetor vazio (sem erro).
-
-```glide
-import stdlib::fs::*;
-import stdlib::io::*;
-
-fn main() -> i32 {
-    let files: *Vector<string> = fs_list("src/stdlib", ".glide");
-    defer files.free();
-    for let i: i32 = 0; i < files.len(); i++ {
-        println!("- ", files.get(i));
-    }
-    return 0;
-}
-```
-
-### `fs_list_rec`
-
-```glide
-pub fn fs_list_rec(dir: string, suffix: string) -> *Vector<string>
-```
-
-Lista recursivamente todos os arquivos sob `dir` cujo nome termina em `suffix` (passe `""` para todos). Retorna **caminhos relativos completos** (cada um prefixado com `dir/...`), não basenames. Ignora diretórios com prefixo de ponto mais `glide_modules/`, `build/`, `target/` e `node_modules/`, para que passagens de documentação e lint não varram dependências ou saída de build. Ordenado dentro de cada nível de diretório, percorrido em profundidade.
-
-Este é o padrão de "percorrer uma árvore e inspecionar cada arquivo", combinado com os auxiliares de caminho abaixo:
-
-```glide
-import stdlib::fs::*;
-import stdlib::io::*;
-
-fn main() -> i32 {
-    // Filhos imediatos, apenas nomes, filtrados por sufixo.
-    let top: *Vector<string> = fs_list("src", ".glide");
-    defer top.free();
-    for let i: i32 = 0; i < top.len(); i++ {
-        println!("- ", top.get(i));
-    }
-
-    // Recursivo, caminhos relativos completos.
-    let all: *Vector<string> = fs_list_rec("src", ".glide");
-    defer all.free();
-    println!("found", all.len(), "glide files");
-    for let i: i32 = 0; i < all.len(); i++ {
-        let p: string = all.get(i);
-        println!(fs_basename(p), "ext:", fs_extension(p));
-    }
-    return 0;
+fn main() -> ! {
+    return inspect();
 }
 ```
 
 > [!note]
-> `fs_list` retorna basenames; `fs_list_rec` retorna caminhos relativos a `dir`. Se você precisar de caminhos completos a partir de `fs_list`, junte-os manualmente: `dir.concat("/").concat(files.get(i))`.
+> `Metadata` e `Permissions` são alocados no heap — chame `.free()` em cada um quando terminar. Apenas `symlink_metadata` chega a reportar `FileType::Symlink`; `metadata` segue o link e descreve o alvo. Para mudar as permissões no disco, ajuste um `*Permissions` e passe-o para `fs::set_permissions(path, p)`.
+
+---
+
+## Diretórios
+
+`fs::read_dir` lista as entradas de um diretório (menos `.` e `..`). O `ReadDir` retornado é **iterável com `for … in`** e indexável com `.len()` / `.get(i)`. Cada `DirEntry` oferece `.file_name()`, `.path()` (dir + nome juntos), `.file_type()` e `.metadata()`.
+
+```glide
+pub fn create_dir(path: string) -> !          // o pai deve existir
+pub fn create_dir_all(path: string) -> !      // cria a cadeia inteira
+pub fn remove_dir(path: string) -> !          // deve estar vazio
+pub fn remove_dir_all(path: string) -> !      // recursivo
+pub fn read_dir(path: string) -> !*ReadDir
+```
+
+```glide
+import stdlib::fs;
+import stdlib::io::*;
+
+fn walk() -> ! {
+    fs::create_dir_all("workspace/sub")?;
+    fs::write("workspace/a.txt", "a")?;
+    fs::write("workspace/b.txt", "b")?;
+
+    for e in fs::read_dir("workspace")? {
+        let ft = e.file_type()?;
+        println!("${e.file_name()}  (${ft.to_string()})");
+    }
+
+    fs::remove_dir_all("workspace")?;      // limpeza recursiva
+    return ok();
+}
+
+fn main() -> ! {
+    return walk();
+}
+```
+
+A ordem de iteração é a que o sistema de arquivos retorna — ordene os nomes você mesmo se precisar de algo determinístico. Quando você liga a listagem a uma variável em vez de iterar um temporário, libere-a com `.free()` ao terminar:
+
+```glide
+import stdlib::fs;
+
+fn count_entries(dir: string) -> !i32 {
+    let listing = fs::read_dir(dir)?;
+    defer listing.free();
+    return ok(listing.len());
+}
+```
+
+> [!tip]
+> `create_dir_all` é idempotente — tem sucesso se o diretório já existir — então código de setup não precisa de pré-verificação. `remove_dir_all` apaga uma árvore inteira; proteja-o bem.
+
+Ao lado dos diretórios, as funções de mover/linkar completam o conjunto: `fs::rename(from, to)` (mover dentro de um mount), `fs::hard_link(orig, link)`, `fs::symlink(orig, link)`, `fs::read_link(path)` (alvo de um link) e `fs::canonicalize(path)` (caminho real absoluto, todo componente deve existir).
 
 ---
 
 ## Auxiliares de caminho
 
-Estas são funções de string puras — não tocam o sistema de arquivos.
+Estas são funções de string puras — nunca tocam o sistema de arquivos.
 
-| Função | Assinatura | Descrição |
+| Função | Exemplo | Resultado |
 | --- | --- | --- |
-| `fs_basename` | `fn fs_basename(path: string) -> string` | Último componente do caminho (após o último `/` ou `\`). Retorna a entrada inalterada quando não há separador. |
-| `fs_extension` | `fn fs_extension(path: string) -> string` | Extensão *sem* o ponto inicial, em minúsculas. `""` quando não há extensão. |
+| `file_name` | `fs::file_name("/a/b/c.txt")` | `"c.txt"` |
+| `parent` | `fs::parent("/a/b/c.txt")` | `"/a/b"` |
+| `extension` | `fs::extension("/a/Foo.PNG")` | `"png"` (minúsculas) |
+| `file_stem` | `fs::file_stem("/a/foo.tar.gz")` | `"foo.tar"` |
+| `is_absolute` | `fs::is_absolute("/etc")` | `true` |
+| `join` | `fs::join("/a/b", "c.txt")` | `"/a/b/c.txt"` |
+
+`join` evita barras duplas e deixa uma segunda peça absoluta substituir a primeira. Para montar vários segmentos de uma vez, a macro `path!` os dobra através de `join` — ela **retorna o caminho montado a partir da função envolvente**, então use-a em posição de retorno:
 
 ```glide
-import stdlib::fs::*;
-import stdlib::io::*;
+import stdlib::fs;
+
+fn config_path(user: string) -> string {
+    path!("home", user, "config.toml");   // "home/<user>/config.toml"
+}
 
 fn main() -> i32 {
-    println!(fs_basename("src/stdlib/fs.glide"));   // fs.glide
-    println!(fs_basename("/usr/local/bin/glide"));  // glide
-    println!(fs_basename("noslash.txt"));           // noslash.txt
-
-    println!(fs_extension("config.toml"));          // toml
-    println!(fs_extension("archive.tar.gz"));       // gz
-    println!(fs_extension("Makefile"));             // ""
-    println!(fs_extension(".bashrc"));              // ""
+    println!(fs::file_name("/usr/local/bin/glide"));   // glide
+    println!(fs::extension("archive.tar.gz"));         // gz
+    println!(config_path("murillo"));                  // home/murillo/config.toml
     return 0;
 }
 ```
-
-`fs_basename` trata ambos os separadores, então `fs_basename("C:\\Program Files\\Glide\\bin")` é `"bin"`.
-
-> [!note]
-> `fs_extension` trata um dotfile com ponto inicial (`.bashrc`) como sem extensão, retorna apenas o último segmento (`archive.tar.gz` → `gz`) e converte o resultado para minúsculas (`IMG.JPG` → `jpg`). É construído sobre `fs_basename`, então um ponto em um diretório pai (`a.b/Makefile`) é corretamente ignorado.
 
 ---
 
-## Criando e modificando diretórios
+## Buffers binários
 
-| Função | Assinatura | Descrição |
-| --- | --- | --- |
-| `fs_mkdir_p` | `fn fs_mkdir_p(path: string) -> bool` | Cria `path` e todos os pais ausentes. Idempotente; `false` apenas em um erro real. |
-| `fs_remove_file` | `fn fs_remove_file(path: string) -> bool` | Remove um arquivo. `true` em sucesso ou se já estava ausente. |
-| `fs_remove_dir_rec` | `fn fs_remove_dir_rec(path: string) -> bool` | Remove `path` recursivamente. Idempotente (ausente → sucesso). Delega para `rm -rf` / `rmdir /S /Q`. |
-| `fs_copy_file` | `fn fs_copy_file(src: string, dst: string) -> bool` | Cópia de arquivo segura para binário, sobrescrevendo `dst`. `false` em qualquer erro de I/O. |
-| `fs_copy_dir_rec` | `fn fs_copy_dir_rec(src: string, dst: string) -> bool` | Copia `src` recursivamente para `dst`, criando `dst`. Delega para `cp -r` / `xcopy /S`. |
-| `fs_symlink` | `fn fs_symlink(target: string, link: string) -> bool` | Faz `link` ser um link no formato de diretório apontando para `target`. Idempotente. `symlink(2)` no POSIX; junction de diretório no Windows (`mklink /J`, sem admin). |
+Bytes brutos fluem por [`ByteBuffer`](/book/13-strings) (de `stdlib::bytes`) — um vetor de bytes crescível, apoiado por `malloc`. Como ele possui memória de heap diretamente, um `ByteBuffer` **não** é auto-liberado: combine-o com `defer .free()`.
 
 ```glide
-import stdlib::fs::*;
+import stdlib::fs;
+import stdlib::bytes::*;
 import stdlib::io::*;
 
-fn main() -> i32 {
-    if !fs_mkdir_p("cache/sub/leaf") {
-        eprintln("can't make cache");
-        return 1;
-    }
+fn roundtrip() -> ! {
+    let b: *ByteBuffer = ByteBuffer::new();
+    defer b.free();
+    b.push_str("PNG");
+    b.push(0 as u8);            // um NUL embutido é preservado
+    b.push_str("data");
+    fs::write_bytes("blob.bin", b)?;
 
-    fs_write("cache/a.txt", "hello");
-    if !fs_copy_file("cache/a.txt", "cache/b.txt") {
-        eprintln("copy failed");
-    }
+    let data: *ByteBuffer = fs::read("blob.bin")?;
+    defer data.free();
+    println!("read ${data.len()} bytes");   // 8 — o NUL conta
 
-    fs_copy_dir_rec("cache", "backup/cache");
-    fs_symlink("cache/sub", "cache/link");
+    fs::remove_file("blob.bin")?;
+    return ok();
+}
 
-    // Limpeza é idempotente — não são necessárias pré-verificações.
-    fs_remove_file("cache/a.txt");
-    fs_remove_dir_rec("cache");
-    fs_remove_dir_rec("backup");
-    println!("done");
-    return 0;
+fn main() -> ! {
+    return roundtrip();
 }
 ```
 
-> [!tip]
-> Os auxiliares de remoção e symlink são idempotentes por design — um alvo ausente ou um link já existente reporta sucesso — então caminhos de limpeza e configuração não precisam de pré-verificações.
-
 > [!note]
-> `fs_copy_dir_rec`, `fs_remove_dir_rec` e a ramificação Windows de `fs_symlink` delegam via `system()` (`cp`/`rm`/`xcopy`/`mklink`). Dependem de essas ferramentas estarem no `PATH` e herdam o diretório de trabalho do processo. `fs_copy_file`, `fs_mkdir_p` e `fs_symlink` no POSIX são chamadas puras de libc sem subprocesso.
+> `ByteBuffer` é o único tipo de sistema de arquivos que você sempre libera à mão. Os valores retornados pela API falível que são handles de heap — `*ByteBuffer`, `*ReadDir`, `*Metadata`, `*Permissions`, `*Error` e um `*File` aberto — cada um precisa do seu `.free()` / `.close()`. Tudo que tem forma de string ou de valor é auto-liberado.
 
 ---
 
-## I/O Binário
+## Auxiliares legados `fs_*`
 
-Estas sobrevivem a bytes NUL embutidos, ao contrário de `fs_read` / `fs_write`.
-
-### `fs_read_bytes` / `fs_write_bytes` / `fs_write_slice`
+Versões anteriores do Glide traziam uma API mais plana, com prefixo, que reportava falha por sentinelas (`""`, `false`, `-1`) em vez de `!T`. Ela ainda é exportada por compatibilidade. Recorra à API falível acima em código novo; estes seguem úteis para scripts rápidos onde você não se importa com o *tipo* da falha.
 
 ```glide
-pub fn fs_read_bytes(path: string, out_len: *i32) -> string
-pub fn fs_write_bytes(path: string, data: *void, n: i32) -> bool
-pub fn fs_write_slice(path: string, data: string, offset: i32, n: i32) -> bool
-```
-
-- `fs_read_bytes` lê `path` como bytes brutos em uma string Glide prefixada por comprimento; `out_len` recebe a contagem exata de bytes. Retorna `""` e `0` em falha. (Internamente libera o buffer C após copiar para uma string rastreada pela arena, sem vazamentos.)
-- `fs_write_bytes` grava `n` bytes de um buffer `*void` no modo binário.
-- `fs_write_slice` grava `n` bytes a partir de `offset` dentro de uma string Glide — útil para extrair um arquivo de um arquivo compactado em memória sem uma cópia extra de `substring`. Sem verificação de limites: o chamador garante que `offset + n` está dentro do intervalo.
-
-```glide
-import stdlib::fs::*;
-import stdlib::io::*;
+import stdlib::fs::*;      // traz os auxiliares fs_* sem prefixo
 
 fn main() -> i32 {
-    // Lê bytes brutos (sobrevive a NUL embutido).
-    let mut n: i32 = 0;
-    let buf: string = fs_read_bytes("favicon.ico", &n);
-    if n > 0 {
-        // Round-trip de uma fatia do buffer sem cópia extra.
-        fs_write_slice("copy.ico", buf, 0, n);
-        println!("copied", n, "bytes");
+    fs_write("scratch.txt", "one\ntwo\n");
+    let n: i32 = fs_lines_count("scratch.txt");
+    println!("lines=${n}");                 // 2
+
+    let lines: *Vector<string> = fs_read_lines("scratch.txt");
+    for i in 0..lines.len() {
+        println!("- ${lines.get(i)}");
     }
 
-    // Grava a partir de um buffer *void bruto.
-    let blob: *void = malloc(16) as *void;
-    if fs_write_bytes("out.bin", blob, 16) {
-        println!("wrote 16 bytes");
-    }
-    free(blob);
-
-    fs_remove_file("copy.ico");
-    fs_remove_file("out.bin");
+    fs_remove_file("scratch.txt");
     return 0;
 }
 ```
+
+O conjunto legado completo: `fs_read` · `fs_read_or_default` · `fs_read_lines` · `fs_lines_count` · `fs_write` · `fs_exists` · `fs_is_dir` · `fs_size` · `fs_list` · `fs_list_rec` · `fs_basename` · `fs_extension` · `fs_mkdir_p` · `fs_remove_file` · `fs_remove_dir_rec` · `fs_copy_file` · `fs_copy_dir_rec` · `fs_symlink` · `fs_read_bytes` · `fs_write_bytes` · `fs_write_slice`. Eles retornam sentinelas, então verifique `""` / `false` / `-1` você mesmo — não há tipo de erro para inspecionar.
 
 > [!mistake]
-> `out_len` é um parâmetro de saída: passe o endereço de um `i32` mutável (`let mut n: i32 = 0; ... &n`). Ler `buf.len()` em vez de `n` pode ser incorreto se o arquivo embutir um `0x00` perto do final — sempre confie em `out_len`.
+> O `fs_read` / `fs_write` em modo texto truncam no primeiro byte `0x00`. O `fs::read` / `fs::write_bytes` falíveis (ou os legados `fs_read_bytes` / `fs_write_bytes`) são seguros para binário. Prefira a nova API e você nunca terá que lembrar qual é qual.
 
 ---
 
@@ -387,7 +382,7 @@ fn main() -> i32 {
 pub fn read_line() -> string
 ```
 
-Lê uma linha do stdin **incluindo** o newline final se presente; `""` em EOF. Apoiado por um buffer fixo de 8 KiB (`fgets`), então uma única chamada retorna no máximo ~8191 bytes de uma linha muito longa. Use isso quando precisar da linha bruta (piping linha a linha); use [`prompt`](#prompt--read_yes_no) quando quiser o newline removido.
+Lê uma linha do stdin **incluindo** o newline final se presente; `""` em EOF. Apoiado por um buffer fixo de 8 KiB (`fgets`), então uma única chamada retorna no máximo ~8191 bytes de uma linha muito longa. Use isso para piping bruto linha a linha; use [`prompt`](#prompt--read_yes_no) quando quiser o newline removido.
 
 ### `read_int`
 
@@ -395,7 +390,7 @@ Lê uma linha do stdin **incluindo** o newline final se presente; `""` em EOF. A
 pub fn read_int() -> !i32
 ```
 
-Lê uma linha, remove espaços em branco e faz o parse — o único `!T` nesses módulos. Inspecione com `.ok` / `.val` / `.err`, ou propagule com `?`.
+Lê uma linha, remove espaços em branco e faz o parse — um `!i32`. Inspecione com os métodos de Result, ou propague com `?`.
 
 ### `read_bytes`
 
@@ -421,27 +416,27 @@ import stdlib::io::*;
 
 fn main() -> i32 {
     let name: string = prompt("name? ");
-    println!("hello,", name);
+    println!("hello, ${name}");
 
     let raw: string = read_line();        // mantém o newline final
-    println!("raw line len:", raw.len());
+    println!("raw line len: ${raw.len()}");
 
     let age: !i32 = read_int();
-    if age.ok { println!("age:", age.val); }
-    else { println!("not an i32:", age.err); }
+    if age.is_ok() { println!("age: ${age.unwrap()}"); }
+    else { println!("not an i32: ${age.unwrap_err()}"); }
 
     if read_yes_no("continue? ") {
         println!("continuing");
     }
 
     let chunk: string = read_bytes(4096);
-    println!("read", chunk.len(), "bytes");
+    println!("read ${chunk.len()} bytes");
     return 0;
 }
 ```
 
 > [!note]
-> `read_line` mantém o newline final; `prompt` o remove. `read_int` já faz trim, então `read_int()` após um `prompt` e após um `read_line` se comportam da mesma forma. EOF e uma linha vazia ambos surgem como `""` de `read_line` — desambigue com `read_bytes` ou estado externo de FD se necessário.
+> `read_line` mantém o newline final; `prompt` o remove. `read_int` já faz trim, então se comporta igual após qualquer um dos dois. EOF e uma linha vazia ambos surgem como `""` de `read_line` — desambigue com `read_bytes` ou estado externo de FD se necessário.
 
 ---
 
@@ -475,4 +470,7 @@ fn main() -> i32 {
 > Stdout tem buffer de linha em um TTY, mas buffer de bloco quando é um pipe. Sempre chame `flush()` após gravar um prompt sem newline final, ou ele não aparecerá antes de você bloquear em `read_line`. ([`prompt`](#prompt--read_yes_no) já faz o flush por você.)
 
 > [!note]
-> `eprintln` recebe uma única `string` pré-formatada — ao contrário de `println!`, é uma função, não uma macro variádica. Construa a linha com `format!("...", ...)` primeiro se precisar de interpolação.
+> `eprintln` recebe uma única `string` pré-formatada — ao contrário de `println!`, é uma função, não uma macro variádica. Construa a linha com `format!("...${x}...")` primeiro se precisar de interpolação.
+
+> [!recap]
+> `stdlib::fs` te dá duas camadas: funções livres falíveis (`fs::read_to_string`, `fs::write`, `fs::read_dir`, `fs::metadata`) que retornam `!T` sobre [`stdlib::errors`](/book/04-errors-as-values), e tipos handle (`File`, `OpenOptions`, `Metadata`) para trabalho incremental. Verifique resultados com `.is_ok()` / `.unwrap()` / `.unwrap_err()`, propague com `?`, e ramifique por `kind_of(...)`. É tudo seguro para binário. Handles de heap (`ByteBuffer`, `ReadDir`, `Metadata`, `File`, `Error`) você libera/fecha por conta própria; strings e valores são auto-liberados. `stdlib::io` preenche as lacunas de stdin/stdout/stderr que as macros `print!` deixam. Os auxiliares legados `fs_*` permanecem para scripts rápidos.

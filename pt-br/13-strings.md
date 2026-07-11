@@ -60,7 +60,8 @@ Toda a superfície pública de `impl string`, incluindo os auxiliares de runtime
 | `to_lower` | `pub fn to_lower(self: string) -> string` | `string` |
 | `repeat` | `pub fn repeat(self: string, n: i32) -> string` | `string` |
 | `reverse` | `pub fn reverse(self: string) -> string` | `string` |
-| `concat` | runtime — `self.concat(other)` | `string` |
+| `concat` | runtime — `self.concat(other)` (também `a + b`) | `string` |
+| `as_bytes` | `pub fn as_bytes(self: string) -> []u8` | `[]u8` (visão sem cópia) |
 | `parse_int` | `pub fn parse_int(self: string) -> i32` | `i32` (`0` em falha) |
 | `try_parse_int` | `pub fn try_parse_int(self: string) -> !i32` | `!i32` |
 | `try_parse_float` | `pub fn try_parse_float(self: string) -> !f64` | `!f64` |
@@ -96,18 +97,32 @@ retorna exatamente `-1`, `0` ou `1`:
 ```
 
 > [!note]
-> Glide não tem o operador `==` para strings — use `.eq(other)` para igualdade e
-> `.cmp(other)` para ordenação. `cmp` retorna um `i32`, portanto ramifique pelo seu
-> sinal com `if/else` (o `match` do Glide não casa literais inteiros).
+> `==` e `!=` comparam strings **por bytes** — `"a" == "b"` é uma comparação de
+> valor real, e os operadores de ordenação `< <= > >=` estão ligados ao `cmp`
+> embutido. (O antigo problema de igualdade por ponteiro e o lint `string-eq-op`
+> foram removidos.) `.eq(other)` e `.cmp(other)` continuam disponíveis como
+> chamadas de método explícitas; use `.cmp` diretamente quando quiser o sinal de
+> três vias de uma só vez.
 
-Ramificando pelo sinal de `cmp` para determinar uma ordenação:
+Os operadores são o idioma do dia a dia:
+
+```glide
+fn main() -> i32 {
+    println!("abc" == "abc");        // true
+    println!("abc" != "xyz");        // true
+    println!("apple" < "banana");    // true  (ordem de bytes)
+    return 0;
+}
+```
+
+`cmp` ainda é útil quando você quer os três resultados de uma única chamada —
+ramifique pelo seu sinal com `if/else`:
 
 ```glide
 fn order(a: string, b: string) -> string {
-    let c: i32 = a.cmp(b);
-    if c < 0 { return a.concat(" < ").concat(b); }
-    if c > 0 { return a.concat(" > ").concat(b); }
-    return a.concat(" == ").concat(b);
+    if a < b { return "${a} < ${b}"; }
+    if a > b { return "${a} > ${b}"; }
+    return "${a} == ${b}";
 }
 
 fn main() -> i32 {
@@ -271,7 +286,7 @@ Todos os métodos desta seção retornam uma `string` completamente nova.
 | `to_lower` | `pub fn to_lower(self: string) -> string` | Converte letras ASCII para minúsculas; bytes não-ASCII passam sem alteração. |
 | `repeat` | `pub fn repeat(self: string, n: i32) -> string` | Concatena `self` consigo mesmo `n` vezes. Retorna `""` quando `n <= 0`. |
 | `reverse` | `pub fn reverse(self: string) -> string` | Retorna uma nova string com os caracteres em ordem invertida. Consciente de codepoints: caracteres UTF-8 de múltiplos bytes são mantidos intactos. |
-| `concat` | auxiliar de runtime — `self.concat(other)` | Une duas strings em uma nova string. |
+| `concat` | auxiliar de runtime — `self.concat(other)` | Une duas strings em uma nova string. O operador `+` é lowered para isto. |
 
 `replace` casa da esquerda para a direita e não sobrepõe ocorrências, portanto
 `"aaaa".replace("aa", "b")` produz `"bb"`. O conjunto de espaços em branco
@@ -308,15 +323,33 @@ fn main() -> i32 {
 
 ### Construindo strings
 
-`concat` é o primitivo para montar texto. Para unir elementos com um separador,
-pule o separador no primeiro elemento:
+A forma idiomática de montar texto é a **interpolação `${}`**: qualquer `${expr}`
+dentro de um literal de string é inserido no lugar, e funciona igualmente em
+`println!`, `print!` e `format!` (todos são lowered para a mesma interpolação —
+`format!` apenas retorna a `string` em vez de imprimi-la). A interpolação aceita
+qualquer tipo imprimível, então raramente é preciso converter ou concatenar à mão:
+
+```glide
+fn main() -> i32 {
+    let name: string = "world";
+    let count: i32 = 42;
+    println!("hello ${name}!");             // hello world!
+    let line: string = format!("x = ${count}");
+    println!(line);                         // x = 42
+    return 0;
+}
+```
+
+Para colar duas strings, o operador `+` (ou o auxiliar `concat` que ele chama)
+retorna uma nova string. Para unir elementos com um separador, pule o separador
+no primeiro elemento:
 
 ```glide
 fn join(parts: *Vector<string>, sep: string) -> string {
     let mut out: string = "";
     for let i: i32 = 0; i < parts.len(); i++ {
-        if i > 0 { out = out.concat(sep); }
-        out = out.concat(parts.get(i));
+        if i > 0 { out = out + sep; }
+        out = out + parts.get(i);
     }
     return out;
 }
@@ -329,15 +362,16 @@ fn main() -> i32 {
 ```
 
 > [!tip]
-> Para misturar valores não-string no texto, prefira `format!("{}", x)` a cadeias
-> de `concat` — ele aceita qualquer tipo imprimível. `println!(a, b)` também
-> separa seus argumentos por espaço para saídas rápidas.
+> Prefira a interpolação `${}` a uma cadeia de `+`/`concat` — ela lê melhor e
+> mistura valores não-string de graça. `println!(a, b)` também separa seus
+> argumentos por espaço para saídas rápidas.
 
 > [!note]
-> Cada `concat` aloca uma nova string, portanto construir uma string longa com
-> `out = out.concat(...)` repetido em um loop é O(n²) em relação ao comprimento
+> Cada `+`/`concat` aloca uma nova string, portanto construir uma string longa com
+> `out = out + ...` repetido em um loop é O(n²) em relação ao comprimento
 > total. Isso é aceitável para tamanhos modestos; em caminhos críticos, minimize
-> o número de partes.
+> o número de partes. (Os intermediários efêmeros são recuperados automaticamente
+> a custo zero — você nunca chama `.free()` em uma string.)
 
 ## Parsing
 
@@ -361,17 +395,17 @@ for preciso distinguir "entrada inválida" de "o valor realmente era 0".
 ```
 
 `try_parse_int` expõe o motivo da falha — `"empty string"`, `"no digits"`
-(um sinal isolado) ou `"non-digit byte"` — por meio do resultado `!i32`. Leia-o
-via `.ok` / `.val` / `.err`, propague com `?` pós-fixo, ou forneça um valor
-padrão com `??`:
+(um sinal isolado) ou `"non-digit byte"` — por meio do resultado `!i32`. Inspecione-o
+com `.is_ok()` / `.is_err()`, obtenha o valor com `.unwrap()` / o erro com
+`.unwrap_err()`, propague com `?` pós-fixo, ou forneça um valor padrão com `??`:
 
 ```glide
 fn main() -> i32 {
     let r: !i32 = "42".try_parse_int();
-    if r.ok { println!(r.val); }   // 42
+    if r.is_ok() { println!(r.unwrap()); }   // 42
 
     let bad: !i32 = "abc".try_parse_int();
-    if !bad.ok { println!(bad.err); }   // "non-digit byte"
+    if bad.is_err() { println!(bad.unwrap_err()); }   // "non-digit byte"
     return 0;
 }
 ```
@@ -381,10 +415,10 @@ Você também pode usar `match` no resultado para tratar os dois casos de uma ve
 ```glide
 fn classify(s: string) -> string {
     let r: !i32 = s.try_parse_int();
-    match r {
-        ok(v) => format!("ok: {}", v),
-        err(e) => format!("bad: {}", e),
-    }
+    return match r {
+        ok(v) => format!("ok: ${v}"),
+        err(e) => format!("bad: ${e}"),
+    };
 }
 
 fn main() -> i32 {
@@ -438,32 +472,33 @@ Aceita estritamente `"true"` ou `"false"`. Qualquer outra coisa — incluindo
 "yes".try_parse_bool();     // err("not a bool")
 ```
 
-Um programa que exercita `try_parse_float` e `try_parse_bool` com `.ok`/`.val`/`.err`:
+Um programa que exercita `try_parse_float` e `try_parse_bool` com os métodos do
+resultado:
 
 ```glide
 fn main() -> i32 {
     let f: !f64 = "3.14".try_parse_float();
-    if f.ok { println!(f.val); }     // 3.14
+    if f.is_ok() { println!(f.unwrap()); }     // 3.14
 
     let g: !f64 = "1e3".try_parse_float();
-    if g.ok { println!(g.val); }     // 1000
+    if g.is_ok() { println!(g.unwrap()); }     // 1000
 
     let bad: !f64 = "1e".try_parse_float();
-    if !bad.ok { println!(bad.err); } // malformed exponent
+    if bad.is_err() { println!(bad.unwrap_err()); } // malformed exponent
 
     let b: !bool = "true".try_parse_bool();
-    if b.ok { println!(b.val); }     // true
+    if b.is_ok() { println!(b.unwrap()); }     // true
 
     let nb: !bool = "yes".try_parse_bool();
-    if !nb.ok { println!(nb.err); }  // not a bool
+    if nb.is_err() { println!(nb.unwrap_err()); }  // not a bool
     return 0;
 }
 ```
 
 > [!mistake]
 > Não use `parse_int` com entradas não confiáveis — uma string malformada e a
-> string `"0"` resultam ambas em `0`. Use `try_parse_int` e verifique `.ok` (ou
-> propague com `?`) para que um valor inválido não se passe por zero.
+> string `"0"` resultam ambas em `0`. Use `try_parse_int` e verifique `.is_ok()`
+> (ou propague com `?`) para que um valor inválido não se passe por zero.
 
 ## Semântica de bytes (UTF-8)
 
@@ -488,6 +523,44 @@ fn main() -> i32 {
 > `cmp` portanto ordena pelo valor do byte, o que coincide com a ordem por
 > code point para ASCII, mas não para Unicode arbitrário.
 
+Strings são **seguras para dados binários**: um NUL embutido é um byte legítimo,
+não um terminador, então `substring` o preserva e `.len()` o conta. Escreva bytes
+brutos com o escape `\xNN`, que tem **exatamente dois dígitos hexadecimais**:
+
+```glide
+fn main() -> i32 {
+    let s: string = "a\x00b";        // três bytes, o do meio é NUL
+    println!(s.len());                // 3
+    println!(s.substring(0, 3).len());// 3 (o NUL sobrevive ao fatiamento)
+    return 0;
+}
+```
+
+### Fatias de bytes
+
+`s.as_bytes()` devolve uma visão `[]u8` **compartilhada e sem cópia** sobre o
+UTF-8 da string — sem alocação, sem cópia. Fatiar uma string por intervalo,
+`s[lo..hi]`, também produz uma visão `[]u8` dos bytes no intervalo semi-aberto:
+este é o `&str` do Glide, sem lifetimes. Ambos carregam um campo `.len` e são
+verificados por limites na indexação (uma leitura fora do intervalo causa panic).
+
+```glide
+fn main() -> i32 {
+    let s: string = "hello";
+    let bytes: []u8 = s.as_bytes();
+    println!(bytes.len);      // 5
+    println!(bytes[0]);       // 104  ('h')
+
+    let mid: []u8 = s[1..3];  // visão sem cópia de "el"
+    println!(mid.len);        // 2
+    println!(mid[0]);         // 101  ('e')
+    return 0;
+}
+```
+
+Consulte [Slices](./15-slices) para a história completa do fat-pointer `[]T`,
+`as_slice` e intervalos inclusivos `..=`.
+
 ## UTF-8 & Unicode
 
 `string` provê métodos para contar ou extrair codepoints Unicode apropriados em vez de bytes brutos:
@@ -501,10 +574,10 @@ fn main() -> i32 {
 fn main() -> i32 {
     let s: string = "héllo😀";
     println!(s.len());           // 10 bytes
-    println!(s.char_count());    // 7 codepoints
+    println!(s.char_count());    // 6 codepoints
 
     let cps: *Vector<i32> = s.chars();
-    println!(cps.len());         // 7
+    println!(cps.len());         // 6
     println!(cps.get(5));        // 128512 (o emoji de rosto)
     return 0;
 }
@@ -526,12 +599,11 @@ fn main() -> i32 {
     let b: *ByteBuffer = ByteBuffer::new();
     b.push_codepoint(104);    // 'h'
     b.push_codepoint(128512); // 😀
-    
+
     let r: !string = String::from_utf8(b);
-    if r.ok {
-        println!(r.val);      // "h😀"
+    if r.is_ok() {
+        println!(r.unwrap());      // "h😀"
     }
-    b.free();
     return 0;
 }
 ```

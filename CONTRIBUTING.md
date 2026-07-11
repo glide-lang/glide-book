@@ -17,7 +17,7 @@ Each language has the same set of chapters, one file per chapter, named `NN-slug
 
 ## Versioning
 
-The book tracks a specific Glide release (currently **0.4.x**). Every code example must compile and behave as shown on that version. When a language or stdlib change lands in the compiler, the matching chapter is updated here. If you document a feature, verify it against the installed `glide` first — don't guess.
+The book tracks a specific Glide release (currently **0.9.2**). Every code example must compile and behave as shown on that version. When a language or stdlib change lands in the compiler, the matching chapter is updated here. If you document a feature, verify it against the installed `glide` first — don't guess.
 
 ## Style conventions
 

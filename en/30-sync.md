@@ -476,4 +476,4 @@ After `free()` the pointer is dangling — do not touch it again.
 
 ## See also
 
-Channels and `spawn`/coroutines (the unit of concurrency these primitives synchronize, and the message-passing alternative to shared state) are covered in the language book rather than this stdlib reference. Pair a `WaitGroup` with a channel to collect worker results after `wait()`.
+Channels, `spawn`/coroutines, and the `select!` macro (the unit of concurrency these primitives synchronize, and the message-passing alternative to shared state) are covered in the [Concurrency](/book/08-concurrency) chapter rather than this stdlib reference. Pair a `WaitGroup` with a channel to collect worker results after `wait()`.

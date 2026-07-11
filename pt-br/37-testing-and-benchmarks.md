@@ -130,4 +130,4 @@ Dois aspectos tornam um benchmark honesto:
 
 ## O que vem a seguir
 
-Você já sabe compilar, testar e medir programas Glide. O capítulo final — [FFI e saídas de emergência](/book/33-ffi-and-escape-hatches) — vai na direção oposta: chamando C, incorporando C puro, assembly inline e código específico por plataforma para quando você precisar ir além dos limites da linguagem.
+Você já sabe compilar, testar e medir programas Glide. O capítulo final — [FFI e saídas de emergência](/book/38-ffi-and-escape-hatches) — vai na direção oposta: chamando C, incorporando C puro, assembly inline e código específico por plataforma para quando você precisar ir além dos limites da linguagem.

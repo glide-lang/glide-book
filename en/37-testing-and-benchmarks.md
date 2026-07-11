@@ -130,4 +130,4 @@ Two things make a benchmark honest:
 
 ## Where to next
 
-You can build, test, and measure Glide programs. The final chapter — [FFI and escape hatches](/book/33-ffi-and-escape-hatches) — goes the other direction: calling C, embedding raw C, inline assembly, and per-platform code for when you need to reach below the language.
+You can build, test, and measure Glide programs. The final chapter — [FFI and escape hatches](/book/38-ffi-and-escape-hatches) — goes the other direction: calling C, embedding raw C, inline assembly, and per-platform code for when you need to reach below the language.

@@ -111,7 +111,7 @@ The fastest way to log. The free functions and `!`-macros all route through `Log
 
 ### `!`-macros (println!-style)
 
-`info!(fmt, args…)` formats exactly like `format!`/`println!` and logs the result at the matching level. The macro expands to `stdlib::log::info(format!(fmt, args…))`, so a full module path is used and resolves regardless of how you imported. With no format string, one `{}` is synthesized per argument.
+`info!(fmt, args…)` formats exactly like `format!`/`println!` and logs the result at the matching level. The macro expands to `stdlib::log::info(format!(fmt, args…))`, so a full module path is used and resolves regardless of how you imported. With no format string, one `{}` is synthesized per argument. Because the message lowers through `format!`, both positional `{}` placeholders (`info!("x={}", x)`) and inline `${expr}` interpolation (`info!("x=${x}")`) work.
 
 | Macro | Level |
 | --- | --- |
@@ -288,7 +288,10 @@ In KV format the same `logv` / `logv_at` calls render with the extras as trailin
 import stdlib::log::*;
 
 fn main() -> i32 {
-    let l: *Logger = LoggerBuilder::new().format(LOG_FMT_KV).build();
+    let l: *Logger = LoggerBuilder::new()
+        .format(LOG_FMT_KV)
+        .timestamps(LOG_TS_NONE)
+        .build();
 
     let extras: *Vector<string> = Vector::new();
     extras.push("port");  extras.push("8080");
@@ -297,7 +300,7 @@ fn main() -> i32 {
     // level=INFO msg=listening port=8080 tls=on
 
     l.logv_at(LOG_ERROR, "boom", "server.glide", 128, extras);
-    // level=ERROR msg=boom file=server.glide line=128 port=8080 tls=on
+    // level=ERROR msg=boom port=8080 tls=on file=server.glide line=128
     return 0;
 }
 ```
@@ -445,7 +448,7 @@ fn render(line: string) {
 
 fn main() -> i32 {
     let f: LogField = LogField { key: "user", value: "alice" };
-    println!("field {}={}", f.key, f.value);
+    println!("field ${f.key}=${f.value}");
 
     let l: *Logger = LoggerBuilder::new()
         .format(LOG_FMT_KV)

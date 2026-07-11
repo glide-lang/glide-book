@@ -4,8 +4,9 @@
 
 Glide's standard library ships two associative containers, both keyed by `string`: a generic
 `HashMap<V>` (open addressing, linear probing, automatic 75%-load resize) and a `StringSet`
-built on top of it. Both are heap- or arena-allocated and own their slot buffers; pair every
-construction with `defer x.free()`.
+built on top of it. Both own their slot buffers, and a local one is **owned by its binding and
+auto-drops at the end of its scope** — you never call `free()` yourself, and there is no leak to
+guard against.
 
 ## Import
 
@@ -50,23 +51,23 @@ The struct fields are internal; interact with the map through its methods.
 | Method | Signature | Description |
 | --- | --- | --- |
 | `new` | `fn new() -> *HashMap<V>` | Empty map with **no allocation**. The first `insert` allocates the table. |
-| `free` | `fn free(self: *HashMap<V>)` | Releases the three slot buffers and the struct. The pointer is dangling afterward. No-op for arena-backed maps. |
+| `free` | `fn free(self: *HashMap<V>)` | Releases the three slot buffers and the struct. **You rarely call this** — a local map auto-drops at scope end. No-op for arena-backed maps. |
 
 ```glide
 import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
-
     m.insert("one", 1);
     println!("one ->", m.get("one"));   // 1
     return 0;
 }
 ```
 
-> [!tip]
-> Use `defer m.free();` right after `HashMap::new()` so the map is reclaimed on every exit path.
+> [!note]
+> The binding owns the map, so it frees itself — slot buffers and all — when the scope ends: no
+> `defer`, no `free()`. Writing *through* the pointer (`m.insert(…)`) is fine on a plain `let`;
+> only **reassigning** the binding itself (`m = HashMap::new()`) needs `let mut`.
 > Arena-allocated maps ignore `free()` because the arena reclaims them in bulk.
 
 ### Inserting & reading
@@ -106,7 +107,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("hits", 5);
 
     println!("hits:", m.get_or("hits", 0));     // 5
@@ -123,7 +123,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
 
     let n = m.get_or("a", 0);          // 1
@@ -148,7 +147,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let counts: *HashMap<i32> = HashMap::new();
-    defer counts.free();
 
     let text: string = "the cat the dog the cat";
     let words: *Vector<string> = text.split(" ");
@@ -176,7 +174,7 @@ fn main() -> i32 {
 | `clear` | `fn clear(self: *HashMap<V>)` | Drop every entry. Capacity is preserved, so subsequent inserts don't re-allocate. |
 
 ```glide
-let m: *HashMap<i32> = HashMap::new();   defer m.free();
+let m: *HashMap<i32> = HashMap::new();
 m.cap();                 // 0  (no allocation yet)
 m.insert("a", 1);
 m.cap();                 // 8  (initial table size)
@@ -197,7 +195,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
 
     println!("cap before insert:", m.cap());   // 0
     m.insert("a", 1);
@@ -236,7 +233,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
     m.insert("b", 2);
 
@@ -256,8 +252,10 @@ fn main() -> i32 {
 ```
 
 > [!note]
-> Each pair from `entries()` is heap-allocated. Calling `.free()` on the returned Vector reclaims
-> the slots but not the `Pair` structs — drop those explicitly if you need to.
+> The `Vector` that `keys()`/`values()`/`entries()` returns is yours and auto-drops at scope end —
+> no `free()`. The catch is `entries()`: each `Pair` inside is separately heap-allocated, and
+> auto-drop reclaims the Vector's slots but **not** those `Pair` structs — free them explicitly if
+> the map is large enough that it matters.
 
 `keys()` and `values()` are emitted in the same slot order, so a single index loop walks both as
 matched pairs (as long as you don't mutate the map between snapshots):
@@ -267,7 +265,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
     m.insert("b", 2);
     m.insert("c", 3);
@@ -289,7 +286,6 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 1);
     m.insert("b", 2);
     m.insert("c", 3);
@@ -323,12 +319,10 @@ fn square(x: i32) -> i32 { return x * x; }
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 2);
     m.insert("b", 3);
 
     let m2: *HashMap<i32> = m.map_values(square);
-    defer m2.free();
     println!("b squared:", m2.get("b"));   // 9
     return 0;
 }
@@ -341,16 +335,14 @@ the original untouched:
 ```glide
 import stdlib::hashmap::*;
 
-fn label(x: i32) -> string { return format!("v={}", x); }
+fn label(x: i32) -> string { return format!("v=${x}"); }
 
 fn main() -> i32 {
     let m: *HashMap<i32> = HashMap::new();
-    defer m.free();
     m.insert("a", 10);
     m.insert("b", 20);
 
     let labels: *HashMap<string> = m.map_values(label);
-    defer labels.free();
 
     println!(labels.get("a"));   // v=10
     println!(labels.get("b"));   // v=20
@@ -369,14 +361,14 @@ import stdlib::hashmap::*;
 
 fn main() -> i32 {
     let groups: *HashMap<*Vector<string>> = HashMap::new();
-    defer groups.free();
 
     let words: *Vector<string> = "apple ant bee bird cat".split(" ");
     for let i: i32 = 0; i < words.len(); i++ {
         let w: string = words.get(i);
         let key: string = w.substring(0, 1);   // group by first letter
         if !groups.contains(key) {
-            groups.insert(key, Vector::new());
+            let empty: *Vector<string> = Vector::new();
+            groups.insert(key, empty);
         }
         let bucket: *Vector<string> = groups.get(key);
         bucket.push(w);
@@ -394,8 +386,12 @@ fn main() -> i32 {
 
 > [!note]
 > `groups.get(key)` returns the **same** Vector pointer stored in the slot, not a copy — pushing
-> into it mutates the bucket in place. The bucket Vectors are owned by your code, not the map:
-> `groups.free()` releases the table, but you must free each bucket yourself if you need to.
+> into it mutates the bucket in place. Note the bucket is built through an annotated local
+> (`let empty: *Vector<string> = Vector::new();`) rather than an inline `groups.insert(key,
+> Vector::new())`: a bare `Vector::new()` in argument position has no element type to infer from.
+> Auto-drop reclaims `groups` (the table) at scope end, but it does **not** reach into the map's
+> values — the bucket Vectors are yours, so free each one by hand if a long-lived map makes it
+> worth it.
 
 ---
 
@@ -418,14 +414,13 @@ pub struct StringSet {
 | `remove` | `fn remove(self: *StringSet, k: string) -> bool` | Remove `k`; returns `true` when it was present. |
 | `len` | `fn len(self: *StringSet) -> i32` | Number of keys currently held. |
 | `clear` | `fn clear(self: *StringSet)` | Remove every key while preserving the internal map allocation. |
-| `free` | `fn free(self: *StringSet)` | Release the internal map and the set struct. Pair with `defer`. |
+| `free` | `fn free(self: *StringSet)` | Release the internal map and the set struct. **Rarely needed** — a local set auto-drops at scope end. |
 
 ```glide
 import stdlib::set::*;
 
 fn main() -> i32 {
     let s: *StringSet = StringSet::new();
-    defer s.free();
 
     let added: bool = s.insert("apple");   // true
     let again: bool = s.insert("apple");   // false (already there)
@@ -454,10 +449,9 @@ import stdlib::set::*;
 
 fn main() -> i32 {
     let seen: *StringSet = StringSet::new();
-    defer seen.free();
 
     let words: *Vector<string> = "the cat the dog the cat".split(" ");
-    let unique: i32 = 0;
+    let mut unique: i32 = 0;
     for let i: i32 = 0; i < words.len(); i++ {
         if seen.insert(words.get(i)) { unique = unique + 1; }
     }
@@ -474,15 +468,12 @@ import stdlib::set::*;
 
 fn main() -> i32 {
     let a: *StringSet = StringSet::new();
-    defer a.free();
     let b: *StringSet = StringSet::new();
-    defer b.free();
 
     a.insert("x"); a.insert("y"); a.insert("z");
     b.insert("y"); b.insert("z"); b.insert("w");
 
     let common: *StringSet = StringSet::new();
-    defer common.free();
 
     let items: *Vector<string> = "x y z".split(" ");
     for let i: i32 = 0; i < items.len(); i++ {
@@ -530,11 +521,16 @@ p.second;    // "answer"
 ## Lifetime & allocation notes
 
 > [!tip]
-> Both containers may be **arena-allocated** when the active palloc arena is set (the LSP path).
-> In that mode `free()` is a no-op and the arena reclaims everything in bulk. On the normal libc
-> path, `free()` calls `free` on each slot buffer plus the struct — so always `defer x.free()`.
+> A local `HashMap`/`StringSet` auto-drops at the end of its scope — the compiler inserts the
+> `free()` for you on every exit path, so you never write `defer x.free()`. The one thing
+> auto-drop can't see is heap you own *through* a map: the bucket Vectors of a
+> `HashMap<*Vector<T>>` and the `Pair` structs from `entries()` are yours to free by hand. Both
+> containers may also be **arena-allocated** when the active palloc arena is set (the LSP path);
+> in that mode `free()` is a no-op and the arena reclaims everything in bulk.
 
 > [!mistake]
-> `clear()` preserves capacity; `free()` releases it and invalidates the pointer. Use `clear()`
-> to reuse a map, `free()` only when you're done with it for good. Never touch a pointer after
-> `free()`.
+> `clear()` preserves capacity; `free()` releases it and invalidates the pointer. Reach for
+> `clear()` to reuse a map within its scope — you don't need `free()` for cleanup, auto-drop
+> handles that. Calling `free()` explicitly isn't a double-free (the compiler suppresses its own
+> auto-free once it sees yours), but after any `free()` the pointer is dangling — never touch it
+> again.

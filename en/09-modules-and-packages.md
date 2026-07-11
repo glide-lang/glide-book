@@ -1,10 +1,10 @@
-<!-- desc: Split your code across files, organize it into a project, pull in libraries from GitHub, and ship a real binary. The whole story of how a Glide codebase grows. -->
+<!-- desc: Split your code across files and folders with modules and packages, master Glide's qualified-only imports and `pub` visibility, and build a self-contained release binary. -->
 # Modules and packages
 
 > [!learn]
-> How to split a project across files (modules). How `import` finds them. How the `glide.glide` manifest declares your package. How to depend on a library from GitHub. How `glide_modules/` works. And finally — how to build a release binary and ship it.
+> How to split a project across files (**modules**), and how `import` finds them. Glide's qualified-only import rules and `pub` visibility. How folders form **packages**. How the `glide.glide` manifest declares your package. And how to build a self-contained release binary. Installing dependencies from GitHub — `glide add`, `glide fetch`, the lockfile — is the very next chapter, [Package management](/book/10-package-management).
 
-Up until now every example has been one file. Real codebases grow past that fast. This chapter is everything you need to organize Glide code in any size from "small CLI" to "service with five libraries."
+Up until now every example has been one file. Real codebases grow past that fast. This chapter is how you organize Glide code in any size from "small CLI" to "service with five libraries."
 
 ## Modules: one file, one namespace
 
@@ -62,36 +62,82 @@ fn main() -> i32 {
 > [!mistake] Forgot `pub`?
 > If you call a function from another module and the compiler says `unknown function`, the function is probably defined but not exported. Add `pub` to its definition.
 
-## Different ways to import
+## One name per module
+
+Within a file, `fn`, `struct`, `enum`, and `trait` all share **one** namespace. You can't have a struct and a function both named `Config` in the same module — the second one is a `duplicate-definition` error:
 
 ```glide
-// Import everything pub from a module:
-import storage::sqlite::*;
+struct Config {
+    port: i32,
+}
 
-// Import the module under its short name, call things qualified:
-import storage::sqlite;        // then: sqlite::open("data.db")
-
-// Import just one thing by name:
-import storage::sqlite::{open};
+fn Config() -> i32 {     // error: `Config` is already defined in this file as a struct
+    return 0;
+}
 ```
 
-The `*` form is the most common. The qualified-name form is nice for resolving collisions when two modules define the same name.
+That's why you construct a value with a struct literal (`Config { port: 8080 }`) or an associated function (`Config::new()`) rather than a bare `Config(...)` call — the type already owns the name.
+
+## Qualified-only imports
+
+Glide's imports are **qualified-only**, Rust-style. `import a::b::c;` brings the module `c` into scope but grants only the *qualified* form — you reach its public items as `c::Thing`. To use a name **bare** (unqualified), import it by name or with a wildcard:
+
+```glide
+// Qualified: import the module, reach items as `module::Item`
+import storage::sqlite;                 // then: sqlite::open("data.db"), sqlite::Db
+
+// Wildcard: bring every pub item into bare scope
+import storage::sqlite::*;              // then: open("data.db"), Db
+
+// Selective: bring just these names bare
+import storage::sqlite::{open, Db};     // then: open(...), Db
+
+// Nested group: several modules at once
+import storage::{sqlite, memory};       // then: sqlite::open(...), memory::Cache
+```
+
+The wildcard `::*` is the most common in application code. The qualified form shines when two modules define the same name — `sqlite::Db` and `memory::Db` stay distinct.
+
+> [!mistake] You must import a type before you use it
+> There's no ambient global scope for stdlib types. Writing `let m: *HashMap<i32> = HashMap::new();` with no import fails: **`module `HashMap` not in scope; add `import HashMap;` or use the full path`**. Bring it in first — `import stdlib::hashmap::*;` (for `HashMap` bare) or `import stdlib::hashmap;` (then `hashmap::HashMap`).
+
+## Packages: files and folders
+
+A **package** is a folder of related modules. A subdirectory under `src/` groups files together, and each file is still its own module addressed by its path (`http/client.glide` → `http::client`). A package usually has a *top file* — a `.glide` sitting next to the folder with the same name — that defines the package's headline items.
+
+Importing the package name grants qualified access to the items in that **top file**. To reach a *submodule's* items, import that submodule directly:
+
+```glide
+import stdlib::http;               // → http::HttpRequest, http::HttpResponse  (from http.glide)
+import stdlib::http::client;       // → client::HttpClient                     (from http/client.glide)
+import stdlib::http::client::*;    // → HttpClient, bare
+```
+
+A nested group can pull from several submodules at once — the modules before a `::{…}` are qualified, the names inside are brought bare:
+
+```glide
+import stdlib::http::{client, cookies::{CookieJar}};
+// → client::HttpClient (qualified) and CookieJar (bare)
+```
 
 > [!note] Qualified type names
-> A module-qualified name like `http::HttpResponse`, `foo::Bar`, or `storage::sqlite::Db` works in *every* type position, not just for values and function calls: return types, value/pointer/borrow parameters, struct fields, `Vector<...>` element types, `?T`/`!T` wrappers, casts, and `match` arms. It resolves to the same bare global type as the unqualified name — `http::HttpResponse` is just the global type `HttpResponse` reached through a module path.
+> A module-qualified name like `http::HttpResponse`, `time::Weekday`, or `storage::sqlite::Db` works in *every* type position, not just for values and function calls: return types, value/pointer/borrow parameters, struct fields, `Vector<...>` element types, `?T`/`!T` wrappers, casts, and `match` arms. It resolves to the same bare global type as the unqualified name — `http::HttpResponse` is just the global type `HttpResponse` reached through a module path.
 >
 > ```glide
-> struct Page {
->     resp: http::HttpResponse,            // qualified type as a field
+> import stdlib::time;
+>
+> struct Plan {
+>     day: time::Weekday,                     // qualified type as a field
 > }
 >
-> fn paint(c: foo::Color) -> i32 {         // qualified type as a param
->     match c {
->         foo::Color::Red => return 1,     // qualified type in a match arm
->         _ => return 0,
->     }
+> fn is_weekend(d: time::Weekday) -> bool {   // qualified type as a param
+>     return match d {
+>         time::Weekday::Saturday => true,    // qualified type in a match arm
+>         time::Weekday::Sunday => true,
+>         _ => false,
+>     };
 > }
-> // result: compiles — foo::Color is the same type as Color
+> // result: compiles — time::Weekday is the same type as Weekday
 > ```
 >
 > A qualified name that doesn't resolve to a real type (e.g. `mod::Nope`) is correctly rejected.
@@ -123,7 +169,7 @@ The CLI reads the literal fields. The interesting ones:
 - **`bin`** — the source file with `fn main()`. For a library package, set this to `""`.
 - **`deps`** — a `vec_of(...)` list of `Dep` values. Two kinds: `Dep::git(name, url, rev)` and `Dep::path(name, local_path)`.
 
-A few optional fields control the build (covered in detail under [Building for production](#building-for-production)):
+A few optional fields control the build (covered under [Building for production](#building-for-production)):
 
 - **`target`** — a default cross-compile triple for `glide build`, e.g. `"x86_64-linux-gnu"`.
 - **`cflags`** / **`ldflags`** — `vec_of(...)` lists of flags forwarded to the C compiler / linker.
@@ -133,39 +179,12 @@ A few optional fields control the build (covered in detail under [Building for p
 > [!mistake] Dependency names must be valid identifiers
 > You import a dependency *by its name* (`import discord_lib::*;`), and `import` paths follow identifier rules — letters, digits, and underscores, **no hyphens**. So name a dep `discord_lib`, not `discord-lib`, even if the GitHub repo URL uses a hyphen. `import discord-lib::*;` is a parse error.
 
-## Adding a dependency
+> [!note] Installing and managing the `deps`
+> The `deps` field is where libraries are *declared*, but you rarely edit it by hand. The next chapter — [Package management](/book/10-package-management) — is the CLI that drives it: `glide add` / `glide fetch` to install, where deps live on disk (`build/deps/` plus a content-addressed cache under `~/.glide/`), the `glide.lock` lockfile, and `glide tree` / `glide info` to inspect.
 
-You can edit `glide.glide` by hand, or use the CLI:
+## Structuring a library
 
-```sh
-glide add discord_lib github.com/you/discord-lib v0.1.0
-```
-
-That appends the dep to your manifest. Then download it:
-
-```sh
-glide fetch
-```
-
-`glide fetch` pulls each dep into a content-addressed cache (`~/.glide/cache/<sha256>`) and creates a symlink at `glide_modules/<dep-name>` pointing to it. You commit your `glide.glide` and `glide.lock` to git; you do **not** commit `glide_modules/` (the install script regenerates it).
-
-Use the dependency by importing its package name:
-
-```glide
-import discord_lib::*;
-// or, if its symbols live in submodules:
-import discord_lib::gateway::*;
-import discord_lib::rest::*;
-```
-
-> [!tip] Use a path dep while developing your own library
-> If you're writing a library used by another local project, replace the `Dep::git(...)` with `Dep::path("my_lib", "../my-lib")` during development. You skip the commit-tag-fetch cycle and edits to the lib show up immediately.
-
-## Publishing a library
-
-Want others to depend on your code? Three steps:
-
-1. **Structure**: create the directory with this layout (use `glide new mylib --lib`):
+A library package is the same as any project, minus a `main`. Scaffold one with `glide new mylib --lib`:
 
 ```text
 mylib/
@@ -175,24 +194,9 @@ mylib/
     # ... more files here, importable as mylib::other_file
 ```
 
-The entry-file's name **has to match the package name**. That's how `import mylib;` finds the right file.
+The entry file's name **has to match the package name** — it's the top module a consumer reaches with `import mylib;`. Files beside it are submodules (`import mylib::other_file;`).
 
-2. **Publish**: push to GitHub and **tag** a version:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-3. **Consume**: anyone can now add your library:
-
-```sh
-glide add mylib github.com/you/mylib v0.1.0
-glide fetch
-```
-
-> [!note] No central registry (yet)
-> Unlike `npm` or `pip` or `crates.io`, Glide doesn't have a package registry. Dependencies are pulled directly from git URLs. That's intentional for now (no central point of failure, no naming squabble) — a registry may show up later as the ecosystem grows.
+Publishing is just pushing to GitHub and tagging a version; consuming is `glide add` + `glide fetch`. Both live in [Package management](/book/10-package-management).
 
 ## Building for production
 
@@ -208,7 +212,7 @@ glide build --release
 > [!note] Windows is symbol-strip only
 > Full dead-code GC works on Linux and macOS. On Windows (PE/COFF) the toolchain only does the symbol-strip half, so the size win there is smaller.
 
-That binary is **self-contained**: it doesn't need Glide installed on the target machine. Copy it to your server, run it, done.
+That binary is **self-contained**: it doesn't need Glide installed on the target machine. Copy it to your server, run it, done. (On Linux the default build is a static musl binary, so it runs on any distro with no shared-library dependencies.)
 
 ### Build modes
 
@@ -228,7 +232,7 @@ glide build --no-std         # freestanding kernel/embedded object
 
 ### Forwarding flags to the C compiler and linker
 
-Glide transpiles to C and links through the bundled `zig cc` (clang under the hood), falling back to a system `gcc`/`clang`. You can forward arbitrary flags to that step through three channels — **manifest < env < CLI**, where the CLI wins because it lands last and `cc` is last-flag-wins:
+Glide transpiles to C and links through a C compiler — your system `gcc`/`clang` by default, or the bundled `zig cc` if you installed the self-contained `--bundle` build (`GLIDE_DEBUG_CC=1` prints which backend ran). You can forward arbitrary flags to that step through three channels — **manifest < env < CLI**, where the CLI wins because it lands last and `cc` is last-flag-wins:
 
 ```sh
 # CLI, repeatable:
@@ -273,20 +277,7 @@ glide build --release --target=aarch64-apple-darwin   # macOS ARM
 glide build --release --target=x86_64-windows-gnu     # Windows
 ```
 
-The bundled `zig cc` handles the cross-build — no separate toolchain to install. You can also set a default `target` in the manifest (used for `glide build`; `glide run` always targets the host, since it has to execute the result locally).
-
-## Reading the dep tree
-
-`glide.lock` tracks the exact revision (commit SHA + content hash) of each dependency you've fetched, so a fresh clone resolves to the same code. Commit it to git just like `package-lock.json` or `Cargo.lock`.
-
-Inspect what's actually pulled in:
-
-```sh
-ls glide_modules/         # top-level deps
-ls glide_modules/<dep>    # source of one dep
-```
-
-`glide_modules/` is a flat list of symlinks into the content-addressed cache. Two projects depending on the same revision of the same library share one underlying copy on disk.
+Glide handles the cross-build — it fetches just the target's libc sysroot on first use, no separate toolchain to install. You can also set a default `target` in the manifest (used for `glide build`; `glide run` always targets the host, since it has to execute the result locally). Cross-*to*-macOS isn't supported — build those natively on a Mac.
 
 ## A realistic project layout
 
@@ -312,11 +303,11 @@ myservice/
   book/                              # this site, perhaps
   static/
   tests/
-  glide_modules/                     # not committed; populated by glide fetch
-    sqlite/
-    redis/
-    auth_jwt/
-  build/                             # not committed; output of glide build
+  build/                             # not committed; glide build output + deps/
+    deps/                            # populated by glide fetch
+      sqlite/
+      redis/
+      auth_jwt/
 ```
 
 Inside `main.glide` you'd see:
@@ -338,10 +329,10 @@ fn main() -> i32 {
 ## Recap
 
 > [!recap]
-> One file = one module. `import path::to::module::*` brings in its `pub` items. The `glide.glide` manifest declares the package and its deps. `glide add` + `glide fetch` install dependencies into `glide_modules/`. Publish a library by pushing to GitHub and tagging a version — no registry. `glide build --release` produces a self-contained binary (strip + dead-code GC); `--tiny` drops the coroutine runtime when unused, `--no-std` builds bare-metal. Forward C flags with `--cflag=`/`--ldflag=` (or the manifest's `cflags`/`ldflags`), and pass `--target=...` to cross-compile.
+> One file = one module, and `fn`/`struct`/`enum`/`trait` share one namespace per file. Imports are qualified-only: `import a::b::c;` grants `c::X`, and a bare name needs `::{X}` (selective) or `::*` (wildcard) — you must import a type before using it. Folders form packages; import a submodule directly to reach its items. The `glide.glide` manifest declares the package (`name`, `version`, `bin`, `deps`). `glide build --release` produces a self-contained binary (strip + dead-code GC); `--tiny` drops the coroutine runtime when unused, `--no-std` builds bare-metal; forward C flags with `--cflag=`/`--ldflag=` (or the manifest's `cflags`/`ldflags`) and cross-compile with `--target=`.
 
 ## Where to next
 
-That's the core language and its tooling. The remaining chapters put it to work: the next one — [A tour of the standard library](/book/09-standard-library) — surveys the batteries Glide ships with, the APIs you'll actually call day to day.
+The manifest's `deps` are declared but not yet installed — the next chapter, [Package management](/book/10-package-management), is the CLI that pulls them from GitHub and locks them down for reproducible builds. After that, [A tour of the standard library](/book/11-standard-library) surveys the batteries Glide ships with, the APIs you'll actually call day to day.
 
-After that: [building an HTTP server](/book/31-http-server), [testing and benchmarks](/book/32-testing-and-benchmarks), and [FFI and escape hatches](/book/33-ffi-and-escape-hatches).
+Further on: [building an HTTP server](/book/36-http-server), [testing and benchmarks](/book/37-testing-and-benchmarks), and [FFI and escape hatches](/book/38-ffi-and-escape-hatches).

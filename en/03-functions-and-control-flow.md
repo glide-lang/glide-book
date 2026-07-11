@@ -39,12 +39,13 @@ fn shout(msg: string) {
 Just like you'd expect:
 
 ```glide
-fn main() -> i32 {
+fn main() {
     let s: i32 = add(3, 4);
-    println!(s);    // 7
-    return 0;
+    println!("s = ${s}");    // s = 7
 }
 ```
+
+Two small things here. `${s}` is **string interpolation** — inside a string literal, `${expr}` is replaced by the value of `expr` (it's `${}`, not the positional `{}` you may know from other languages). And this `main` has **no return type**: a `fn main()` that returns nothing is fine. You only write `fn main() -> i32` when you care about the process **exit code** (`return 0;` for success) — as we did in [Getting started](/book/01-getting-started).
 
 ### Passing big things
 
@@ -53,20 +54,19 @@ Scalars (`i32`, `bool`, `f64`...) are passed **by value** — the callee gets a 
 If you want the callee to *read* a heap value without taking ownership of it, you pass a **borrow**:
 
 ```glide
-fn print_first(v: &*Vector<i32>) {
+fn print_first(v: &Vector<i32>) {
     println!(v.get(0));
 }
 
-fn main() -> i32 {
+fn main() {
     let v: *Vector<i32> = Vector::new();
     v.push_all!(1, 2, 3);
-    print_first(&v);
+    print_first(v);      // pass it bare — the owner lends a read borrow
     println!(v.len());   // still ours — borrows don't consume
-    return 0;
 }
 ```
 
-The `&` means "borrow" — like lending a book. The borrow rules get a whole chapter ([Memory model](/book/05-memory-model)); for now just notice `&` is "give read access" and `&mut` is "give write access."
+The `&` in `&Vector<i32>` means "borrow" — like lending a book. A heap owner passed **bare** (no `&` at the call site) where a `&T` is expected lends a shared borrow automatically. The borrow rules get a whole chapter ([Memory model](/book/05-memory-model)); for now just notice `&` is "give read access" and `&mut` is "give write access."
 
 ## `if` is an expression
 
@@ -100,7 +100,7 @@ The whole `if/else` chain evaluates to one of the three strings, which gets boun
 
 ## `match`
 
-`match` is a switch over the **shape** of a value — an enum variant, or the `some`/`none` of a `?T`. Each arm is `pattern => result`. `match` is where enums shine:
+`match` compares a value against a set of patterns and picks the first that fits — the **shape** of a value (an enum variant, or the `some`/`none` of a `?T`) or a literal **value** (an integer, string, or char). Each arm is `pattern => result`, and like `if`, a `match` is an expression: `=> v` **yields** `v` as the arm's value. `match` is where enums shine:
 
 ```glide
 enum HttpMethod {
@@ -120,12 +120,28 @@ fn allow_body(m: HttpMethod) -> bool {
 }
 ```
 
-- Each arm is `Pattern => value,` (comma-separated, bare value — same expression rule as `if`). If an arm needs several statements, use a block that ends in `return`: `HttpMethod::Get => { do_thing(); return false; }`.
+- Each arm is `Pattern => value,` (comma-separated, bare value — same expression rule as `if`). If an arm needs several statements, use a block that ends in `return`, which yields that value: `HttpMethod::Get => { log("body?"); return false; }`.
 - `_` is the wildcard — matches anything the prior arms didn't catch.
-- The compiler checks that you've **covered every variant** of the enum. If you ever add a `HttpMethod::Patch`, you get a `non-exhaustive-match` error until you handle it — which catches a real class of bug.
+- The compiler checks that you've **covered every variant** of the enum. If you ever add a `HttpMethod::Patch`, you get a `match-not-exhaustive` error until you handle it — which catches a real class of bug.
 
-> [!mistake] `match` is for enums and `?T`, not integers
-> You **can't** `match` on integer or string literals (`match n { 0 => ..., 1 => ... }` is a parse error), and there are no or-patterns (`2 | 3`). Match on enum variants, `some(x)` / `none()`, and `_`. For branching on a number or a comparison, use an `if`/`else if` chain.
+You can also `match` on **literal values** — integers (including negatives), strings, and chars. These compare by value (strings byte-for-byte), and because the compiler can't prove you've listed every possible number or string, a literal `match` **requires a `_` arm** to catch the rest:
+
+```glide
+fn sign(n: i32) -> string {
+    return match n {
+        0  => "zero",
+        1  => "one",
+        -1 => "minus one",
+        _  => "some other number",
+    };
+}
+```
+
+> [!mistake] A literal `match` needs a `_`, and there are no or-patterns
+> Leaving off the wildcard on a literal `match` is a `match-not-exhaustive` error (`add a _ => arm`) — the compiler can't know you've covered every integer. There are also no or-patterns yet: `2 | 3 => ...` doesn't parse; give each value its own arm, or fall back to an `if`/`else if` chain when the cases are ranges or comparisons.
+
+> [!tip] `=> v` yields, `return` exits the function
+> Inside a `match` used as an expression, a bare `=> v` (or a block ending in `return v`) produces the **arm's** value — it flows out to whatever the `match` is assigned to. A bare `return` in an arm is different: it exits the **whole function**. So `let x = match n { 0 => 10, _ => { return 99; } };` binds `x = 10` when `n` is `0`, but when `n` is anything else the function returns `99` immediately and never reaches the line after.
 
 ## `if let`
 
@@ -135,7 +151,7 @@ When you only care about **one** case of a `?T` or `!T`, a full `match` is overk
 fn first_even(v: *Vector<i32>) -> ?i32 { /* ... */ }
 
 if let some(n) = first_even(nums) {
-    println!("found:", n);
+    println!("found: ${n}");
 } else {
     println!("none");
 }
@@ -143,7 +159,7 @@ if let some(n) = first_even(nums) {
 
 It works over option (`?T`) and result (`!T`) with all four constructors. `some(x)` and `ok(x)` run the body when there's a value and bind it as `x`; `none()` runs when empty (no binding), and `err(e)` runs on failure and binds the message as `e`.
 
-It's pure sugar for the `.has`/`.ok` + `.val`/`.err` pattern: `if let some(x) = e { use(x); }` is exactly `if e.has { let x = e.val; use(x); }`. You can chain it with `else` and `else if let`, and nest one inside another.
+It's pure sugar for a test-then-unwrap: `if let some(x) = e { use(x); }` is exactly `if e.is_some() { let x = e.unwrap(); use(x); }`. You can chain it with `else` and `else if let`, and nest one inside another.
 
 ## Loops
 
@@ -178,6 +194,9 @@ for x in v {
 ```
 
 `break` exits the enclosing loop; `continue` skips to the next iteration.
+
+> [!note] There's a fourth loop for channels: `while let`
+> `while let v = c.recv() { ... }` drains a channel until it closes, binding each received value as `v` and exiting cleanly when the channel is done. It's specific to concurrency, so we cover it in [Concurrency](/book/08-concurrency) — mentioned here only so the keyword isn't a surprise.
 
 > [!tip] Compound assignment
 > The step in these loops is often an update-in-place. Glide has the full set of compound assignment operators, so `i = i + 1` can be written `i += 1`. Alongside `+= -= *= /=` you also get `%= &= |= ^= <<= >>=` for the remainder, bitwise, and shift operators.
@@ -248,21 +267,20 @@ fn first_vowel(s: string) -> ?string {
     return none();
 }
 
-fn main() -> i32 {
+fn main() {
     let r: ?string = first_vowel("rhythm and blues");
-    if r.has {
-        println!("got:", r.val);
+    if r.is_some() {
+        println!("got: ${r.unwrap()}");
     } else {
         println!("no vowel");
     }
-    return 0;
 }
 ```
 
 Three things to notice:
 - `s.at(i)` returns one char; `.to_int()` widens it to an `i32` so we can compare it to ASCII codes.
 - `is_vowel` returns a `bool` and is called like any other function.
-- `first_vowel` returns `?string` — sometimes it has a value, sometimes it's `none`. `.has` and `.val` are how you read it out.
+- `first_vowel` returns `?string` — sometimes it has a value, sometimes it's `none`. `.is_some()` tests it and `.unwrap()` pulls the value out (it would panic if there were none, but we only call it inside the `is_some` branch).
 
 > [!try]
 > Modify `first_vowel` to return the **index** of the first vowel instead of the substring (so the return type becomes `?i32`). Run it on a few strings to confirm.
@@ -272,4 +290,4 @@ Three things to notice:
 You've got functions, branches, loops, and a preview of `?`. The next chapter — [Errors as values](/book/04-errors-as-values) — is the big one: how Glide handles failure without exceptions.
 
 > [!recap]
-> `fn name(p: T) -> R { ... }`. Parameters and return type are explicit; `return` is too. `if` and `match` are expressions — they have a value, you can put them on the right side of `=`. `match` arms must cover every case. Three loop forms: `while`, C-style `for`, and `for ... in`. The `?` operator early-returns errors in functions that return `!T`.
+> `fn name(p: T) -> R { ... }`. Parameters and return type are explicit; `return` is too. `if` and `match` are expressions — they have a value (`=> v` yields it), you can put them on the right side of `=`. `match` works on enum variants (checked exhaustively) and on literal ints/strings/chars (which need a `_` arm). Three loop forms: `while`, C-style `for`, and `for ... in`. The `?` operator early-returns errors in functions that return `!T`.

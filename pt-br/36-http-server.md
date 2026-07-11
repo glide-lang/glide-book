@@ -1,11 +1,11 @@
-<!-- desc: Um guia completo sobre HTTP na stdlib::http do Glide: o servidor com corrotina por conexão (além de HTTPS e pools de workers), os tipos de requisição/resposta e o builder, roteamento com consciência de método, middleware, o DSL de atributos e handlers tipados, o catálogo completo de extractors, binding de JSON, streaming e SSE, arquivos estáticos e uploads, o cliente HTTP e os blocos de construção de baixo nível para HTTP/2, HTTP/3, JWT e proxy reverso — terminando em uma API CRUD funcional. -->
+<!-- desc: Um guia completo sobre HTTP na stdlib::http do Glide: o servidor com corrotina por conexão (além de HTTPS e pools de workers), os tipos de requisição/resposta e o builder, roteamento com consciência de método, middleware, o DSL de atributos e handlers tipados, o catálogo completo de extractors, binding de JSON, streaming e SSE, arquivos estáticos e uploads, o cliente HTTP e os blocos de construção de baixo nível para HTTP/2, JWT e proxy reverso — terminando em uma API CRUD funcional. -->
 <!-- keywords: macros, macro, DSL de atributos, atributos, decoradores, @get, @post, @put, @delete, @route, @handler, @listen, @middleware, routes!, roteamento declarativo -->
 # Construindo serviços HTTP
 
 > [!learn]
-> Tudo que você precisa para construir e consumir serviços HTTP em Glide, de ponta a ponta. Os pontos de entrada do servidor (`http_listen`, `https_listen` e pools de workers) e o modelo de corrotina por conexão que permite a um único processo manter dezenas de milhares de conexões; o `HttpRequest` que você lê e o `HttpResponse` que você constrói com um builder encadeável; o despacho do `Router` com consciência de método, parâmetros `:id` e wildcards `*rest`; cadeias de middleware; o **DSL de atributos** (`@get`/`@post`/`@listen`) e **handlers tipados** (`@handler` com `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, …) que transformam parse/validate/serialize/error-status em 400/422/401 automaticamente; binding JSON com `JsonBind`; streaming e Server-Sent Events; arquivos estáticos, uploads, formulários e gzip; o **cliente** HTTP; e a superfície de baixo nível — HTTP/2, HTTP/3, verificação de JWT, um proxy reverso e auxiliares de código de status. Terminamos conectando tudo em uma única API CRUD funcional.
+> Tudo que você precisa para construir e consumir serviços HTTP em Glide, de ponta a ponta. Os pontos de entrada do servidor (`http_listen`, `https_listen` e pools de workers) e o modelo de corrotina por conexão que permite a um único processo manter dezenas de milhares de conexões; o `HttpRequest` que você lê e o `HttpResponse` que você constrói com um builder encadeável; o despacho do `Router` com consciência de método, parâmetros `:id` e wildcards `*rest`; cadeias de middleware; o **DSL de atributos** (`@get`/`@post`/`@listen`) e **handlers tipados** (`@handler` com `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, …) que transformam parse/validate/serialize/error-status em 400/422/401 automaticamente; binding JSON com `JsonBind`; streaming e Server-Sent Events; arquivos estáticos, uploads, formulários e gzip; o **cliente** HTTP; e a superfície de baixo nível — HTTP/2, verificação de JWT, um proxy reverso e auxiliares de código de status (além de uma nota sobre por que o HTTP/3 saiu de cena por ora). Terminamos conectando tudo em uma única API CRUD funcional.
 
-O Glide inclui um servidor HTTP/1.1 em `stdlib::http`, construído sobre o `stdlib::net` assíncrono do [capítulo de concorrência](/book/07-concurrency). Toda leitura e escrita **estaciona a corrotina** em vez de bloquear uma thread, então um único processo mantém dezenas de milhares de conexões ativas. Este capítulo parte do menor servidor possível até uma API JSON completa, camada por camada.
+O Glide inclui um servidor HTTP/1.1 em `stdlib::http`, construído sobre o `stdlib::net` assíncrono do [capítulo de concorrência](/book/08-concurrency). Toda leitura e escrita **estaciona a corrotina** em vez de bloquear uma thread, então um único processo mantém dezenas de milhares de conexões ativas. Este capítulo parte do menor servidor possível até uma API JSON completa, camada por camada.
 
 ## Olá, servidor
 
@@ -182,6 +182,7 @@ pub struct HttpRequest {
     pub params:        *HashMap<string>,  // router path params (may be null)
     pub queries:       *HashMap<string>,  // parsed query map (lazy; may be null)
     pub tls:           bool,              // true when served via https_listen
+    pub headers_cache: *HashMap<string>,  // lazy header-lookup cache; init null
 }
 ```
 
@@ -236,7 +237,7 @@ fn handler(req: *HttpRequest) -> HttpResponse {
 pub fn body_json(self: *HttpRequest) -> !*JsonValue
 ```
 
-Verifique `.ok` (ou propague com `?`) antes de tocar no valor. Os getters tipados de `JsonValue`, como `get_string`, por si mesmos retornam um `Result`, então um bind completo é feito em alguns passos com guardas:
+Verifique com `.is_ok()` (ou propague com `?`) antes de tocar no valor. Os getters tipados de `JsonValue`, como `get_string`, por si mesmos retornam um `Result`, então um bind completo é feito em alguns passos com guardas:
 
 ```glide
 import stdlib::http::*;
@@ -244,19 +245,20 @@ import stdlib::json::*;
 
 fn create(req: *HttpRequest) -> HttpResponse {
     let v: !*JsonValue = req.body_json();
-    if !v.ok {
-        return HttpResponse::with_status(400).text(v.err);   // empty / invalid JSON
+    if v.is_err() {
+        return HttpResponse::with_status(400).text(v.unwrap_err());   // empty / invalid JSON
     }
-    let name: !string = v.val.get_string("name");
-    if !name.ok {
+    let doc: *JsonValue = v.unwrap();
+    let name: !string = doc.get_string("name");
+    if name.is_err() {
         return HttpResponse::with_status(422).text("missing name");
     }
-    return HttpResponse::ok().json_of(v.val).status(201);
+    return HttpResponse::ok().json_of(doc).status(201);
 }
 ```
 
 > [!mistake] Confiando em um parse parcial
-> `body_json()` rejeita um corpo que faz parse para JSON `null` a menos que o corpo fosse literalmente `null` — uma proteção contra payloads como `"not json"` que o parser de outra forma deixaria passar por começar com `n`. Mesmo assim, sempre verifique `.ok`.
+> `body_json()` rejeita um corpo que faz parse para JSON `null` a menos que o corpo fosse literalmente `null` — uma proteção contra payloads como `"not json"` que o parser de outra forma deixaria passar por começar com `n`. Mesmo assim, sempre verifique com `.is_ok()`.
 
 ### HttpResponse: o modelo de builder
 
@@ -424,7 +426,7 @@ fn main() -> i32 {
     r.get("/users/:id", get_user);
     r.post("/users", create_user);
     let served: !i32 = r.listen(8080);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -502,7 +504,7 @@ fn main() -> i32 {
     r.route(ANY_METHOD, "/ping", health);
 
     let served: !i32 = r.listen(8080);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -595,14 +597,15 @@ fn main() -> i32 {
     let r: *Router = Router::new();
     defer r.free();
 
-    let cfg: *Config = new Config { name: "prod" };
+    let cfg: *Config = malloc(sizeof(Config)) as *Config;
+    cfg.name = "prod";
     r.state(cfg as *void);          // acessível via State<Config>
 
     r.scope("/api/v1", api);        // monta /api/v1/users e /api/v1/users/:id
     r.not_found_with(missing);      // 404 personalizado
 
     let served: !i32 = r.listen_workers(8080, 4);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -647,7 +650,7 @@ fn main() -> i32 {
     r.route_with("GET", "/secret", mws, secret);
 
     let served: !i32 = r.listen(8080);
-    return served.val;
+    return served.unwrap();
 }
 ```
 
@@ -1141,7 +1144,7 @@ fn main() -> i32 {
 ```
 
 > [!tip] `@listen` vs `routes!`
-> Use `@listen`/`@listen_workers` para o binário real — ele gera todo o bootstrap. Use `routes!(r)` quando precisar do valor `Router` em mãos: testes, fiação de middleware personalizado, ou montagem de rotas em um servidor que você inicia por conta própria. Ambos puxam *toda* função com `@route` no programa, então uma função é registrada uma vez independentemente do caminho tomado — nunca nos dois para o mesmo roteador. Consulte [o capítulo de testes](/book/32-testing-and-benchmarks) para o padrão completo de testes.
+> Use `@listen`/`@listen_workers` para o binário real — ele gera todo o bootstrap. Use `routes!(r)` quando precisar do valor `Router` em mãos: testes, fiação de middleware personalizado, ou montagem de rotas em um servidor que você inicia por conta própria. Ambos puxam *toda* função com `@route` no programa, então uma função é registrada uma vez independentemente do caminho tomado — nunca nos dois para o mesmo roteador. Consulte [o capítulo de testes](/book/37-testing-and-benchmarks) para o padrão completo de testes.
 
 > [!note] Atributos são reescrita pura em tempo de compilação
 > Cada atributo aqui decompõe-se em chamadas ordinárias ao `Router` que você poderia ter escrito à mão. Se uma rota se comportar de forma inesperada, recorra a `routes!(r)` + `r.dispatch(&req)` em um teste: é o mesmo caminho de código que o servidor executa, sem o socket, então você pode reproduzir e verificar o `HttpResponse` exato.
@@ -1362,8 +1365,8 @@ Você também pode acionar um extrator manualmente — útil dentro de um middle
 ```glide
 fn handle_manually(req: *HttpRequest) -> HttpResponse {
     let r: !Bearer = Bearer::from_request(req);
-    if !r.ok { return HttpResponse::from_extract_err(r.err); }
-    return HttpResponse::ok().text("ok ".concat(r.val.token));
+    if r.is_err() { return HttpResponse::from_extract_err(r.unwrap_err()); }
+    return HttpResponse::ok().text("ok ".concat(r.unwrap().token));
 }
 ```
 
@@ -1525,7 +1528,8 @@ fn stats(state: State<Counter>) -> HttpResponse {
 }
 
 fn main() -> i32 {
-    let c: *Counter = new Counter { hits: 0 };
+    let c: *Counter = malloc(sizeof(Counter)) as *Counter;
+    c.hits = 0;
     let r: *Router = Router::new();
     r.state(c as *void);
     r.get("/stats", stats);
@@ -1679,14 +1683,14 @@ Juntar binding e resposta em um handler simples `fn(*HttpRequest) -> HttpRespons
 ```glide
 fn create_pet(req: *HttpRequest) -> HttpResponse {
     let body_r: !*JsonValue = req.body_json();
-    if !body_r.ok {
-        return HttpResponse::with_status(400).text(body_r.err);   // JSON inválido
+    if body_r.is_err() {
+        return HttpResponse::with_status(400).text(body_r.unwrap_err());   // JSON inválido
     }
-    let pet_r: !Pet = Pet::from_json(body_r.val);
-    if !pet_r.ok {
-        return HttpResponse::with_status(422).text(pet_r.err);    // formato inválido
+    let pet_r: !Pet = Pet::from_json(body_r.unwrap());
+    if pet_r.is_err() {
+        return HttpResponse::with_status(422).text(pet_r.unwrap_err());    // formato inválido
     }
-    let pet: Pet = pet_r.val;
+    let pet: Pet = pet_r.unwrap();
     return json_respond(pet);
 }
 ```
@@ -2312,7 +2316,7 @@ fn main() -> i32 {
 - o `Content-Type` não é um formato já comprimido (`image/*`, `video/*`, `audio/*`, `application/zip`, `application/gzip`, `application/octet-stream`).
 
 > [!note] Não comprima assets estáticos duas vezes
-> Como `gzip_mw` pula `image/*`, `video/*`, `audio/*` e `octet-stream`, misturá-lo com `serve_dir` não vai desperdiçar CPU recomprimindo um JPEG. Assets de texto (CSS, JS, SVG) ainda serão comprimidos. A implementação linka zlib (`-lz`) e constrói os bytes gzipados por meio de um buffer seguro para NUL, então a saída binária sobrevive intacta.
+> Como `gzip_mw` pula `image/*`, `video/*`, `audio/*` e `octet-stream`, misturá-lo com `serve_dir` não vai desperdiçar CPU recomprimindo um JPEG. Assets de texto (CSS, JS, SVG) ainda serão comprimidos. A compressão é puro Glide — `stdlib::compress` implementa DEFLATE (RFC 1951) nativamente, sem `-lz` nem qualquer biblioteca C — e constrói os bytes gzipados por meio de um buffer seguro para NUL, então a saída binária sobrevive intacta.
 ## O cliente HTTP
 
 Até aqui, este capítulo tratou de *servir* requisições. A outra metade da história é fazê-las. O Glide inclui um cliente HTTP/1.1 (com HTTP/2-sobre-TLS de forma transparente quando o servidor negocia) em `stdlib::http::client`. Tudo que você precisa fica atrás de um único import:
@@ -2339,7 +2343,7 @@ pub fn http_post_json(url: string, body: string) -> !*HttpResponse
 
 `http_get` faz um GET simples. `http_post_json` envia `body` via POST com `Content-Type: application/json` — você mesmo serializa o JSON (via `JsonValue::emit` ou um literal de string), o helper apenas define o cabeçalho.
 
-O retorno é um `Result`, então trate os dois modos de falha. O `!` externo é uma falha de *transporte* — DNS, conexão recusada, timeout, resposta malformada. Um status HTTP não-2xx **não** é um erro; ele chega como uma resposta `ok` perfeitamente válida com `.status` definido para o que o servidor informou. Portanto, você verifica `.ok` primeiro e depois inspeciona `.status`:
+O retorno é um `Result`, então trate os dois modos de falha. O `!` externo é uma falha de *transporte* — DNS, conexão recusada, timeout, resposta malformada. Um status HTTP não-2xx **não** é um erro; ele chega como uma resposta `ok` perfeitamente válida com `.status` definido para o que o servidor informou. Portanto, você verifica com `.is_ok()` primeiro e depois inspeciona `.status`:
 
 ```glide
 import stdlib::http::*;
@@ -2347,21 +2351,21 @@ import stdlib::http::client::*;
 
 fn main() -> i32 {
     let r: !*HttpResponse = http_get("http://example.com/");
-    if r.ok {
-        let resp: *HttpResponse = r.val;
+    if r.is_ok() {
+        let resp: *HttpResponse = r.unwrap();
         println!("status:", resp.status);
         println!(resp.body.len(), "bytes");
     } else {
-        println!("request failed:", r.err);
+        println!("request failed:", r.unwrap_err());
     }
     return 0;
 }
 ```
 
 > [!tip] Duas verificações, não uma
-> `if r.ok` indica que o ciclo de ida e volta aconteceu. `resp.status == 200` indica que o servidor aprovou sua requisição. Eles são independentes — um 404 tem `r.ok == true` com `resp.status == 404`. Tratar todo `ok` como sucesso é o bug de cliente mais comum.
+> `if r.is_ok()` indica que o ciclo de ida e volta aconteceu. `resp.status == 200` indica que o servidor aprovou sua requisição. Eles são independentes — um 404 tem `r.is_ok() == true` com `resp.status == 404`. Tratar todo `ok` como sucesso é o bug de cliente mais comum.
 
-Quando você está dentro de uma função que ela própria retorna um `Result`, o operador pós-fixo `?` colapsa a verificação de transporte em um único caractere — ele desempacota `r.val` em caso de sucesso e retorna antecipadamente o `err` caso contrário. Isso deixa você livre para ramificar no status:
+Quando você está dentro de uma função que ela própria retorna um `Result`, o operador pós-fixo `?` colapsa a verificação de transporte em um único caractere — ele desempacota a resposta em caso de sucesso e retorna antecipadamente o erro caso contrário. Isso deixa você livre para ramificar no status:
 
 ```glide
 import stdlib::http::*;
@@ -2429,14 +2433,14 @@ fn main() -> !i32 {
 
     let r: !*HttpResponse = c.post_json("http://localhost:8080/users",
                                         "{\"name\":\"alice\"}");
-    if r.ok {
-        let resp: *HttpResponse = r.val;
+    if r.is_ok() {
+        let resp: *HttpResponse = r.unwrap();
         println!("status:", resp.status);
         let ct: string = resp.header("Content-Type");
         println!("content-type:", ct);
         println!(resp.body);
     } else {
-        println!("post failed:", r.err);
+        println!("post failed:", r.unwrap_err());
     }
 
     free(c as *void);
@@ -2481,8 +2485,8 @@ fn main() -> !i32 {
 
     let c: *HttpClient = HttpClient::new();
     let r: !*HttpResponse = c.do(req);
-    if r.ok {
-        println!("status:", r.val.status);
+    if r.is_ok() {
+        println!("status:", r.unwrap().status);
     }
 
     free(req as *void);
@@ -2507,16 +2511,16 @@ fn main() -> !i32 {
                                    "application/x-www-form-urlencoded");
     let d: !*HttpResponse = c.delete("http://api.local/items/42");
 
-    if g.ok { println!("get:", g.val.status); }
-    if p.ok { println!("post:", p.val.status); }
-    if d.ok { println!("delete:", d.val.status); }
+    if g.is_ok() { println!("get:", g.unwrap().status); }
+    if p.is_ok() { println!("post:", p.unwrap().status); }
+    if d.is_ok() { println!("delete:", d.unwrap().status); }
 
     // do_once nunca segue redirecionamentos — vê o 30x exatamente como enviado.
     let req: *HttpClientRequest = HttpClientRequest::new("GET",
                                                          "http://api.local/old");
     let raw: !*HttpResponse = c.do_once(req);
-    if raw.ok {
-        let resp: *HttpResponse = raw.val;
+    if raw.is_ok() {
+        let resp: *HttpResponse = raw.unwrap();
         if resp.status == 301 || resp.status == 302 {
             println!("redirect to:", resp.header("Location"));
         }
@@ -2530,14 +2534,14 @@ fn main() -> !i32 {
 
 ### Lendo a resposta
 
-Qualquer que seja o ponto de entrada usado, o sucesso entrega um `*HttpResponse` em `.val`. Os campos e métodos que importam no lado cliente são os mesmos que o builder do servidor produz — `status`, `body`, `header(name)` e `headers(name)` para cabeçalhos repetidos como `Set-Cookie`. `header` converte para minúsculas e remove espaços por você, então `resp.header("Content-Type")` e `resp.header("content-type")` são equivalentes, e um cabeçalho ausente retorna `""` em vez de um erro.
+Qualquer que seja o ponto de entrada usado, o sucesso entrega um `*HttpResponse` a partir de `.unwrap()`. Os campos e métodos que importam no lado cliente são os mesmos que o builder do servidor produz — `status`, `body`, `header(name)` e `headers(name)` para cabeçalhos repetidos como `Set-Cookie`. `header` converte para minúsculas e remove espaços por você, então `resp.header("Content-Type")` e `resp.header("content-type")` são equivalentes, e um cabeçalho ausente retorna `""` em vez de um erro.
 
 > [!note] `http://` funciona em todo lugar; `https://` precisa de TLS
 > O cliente fala `http://` sobre TCP puro e `https://` através de `stdlib::net::tls`. Os exemplos aqui usam `http://` para serem autocontidos, mas as mesmas chamadas aceitam uma URL `https://` sem alteração. Para HTTP/2, defina `c.http2 = true` — isso só se aplica a `https://` (não há upgrade `h2c` para texto sem criptografia) e faz fallback silencioso para HTTP/1.1 se o servidor não negociar `h2`.
 
-## HTTP/2, HTTP/3, JWT, proxy reverso e códigos de status
+## HTTP/2, JWT, proxy reverso e códigos de status
 
-A superfície HTTP do dia a dia — roteadores, extractors, JSON — se apoia em um pequeno conjunto de blocos de construção de nível mais baixo. Esta seção é um tour guiado por essa superfície avançada: os transportes HTTP/2 e HTTP/3, verificação JWT, um proxy reverso pronto para uso, e os helpers de código de status. Cada um vive em seu próprio módulo; importe apenas o que for usar.
+A superfície HTTP do dia a dia — roteadores, extractors, JSON — se apoia em um pequeno conjunto de blocos de construção de nível mais baixo. Esta seção é um tour guiado por essa superfície avançada: o transporte HTTP/2, verificação JWT, um proxy reverso pronto para uso, e os helpers de código de status — encerrando com uma nota sobre para onde o HTTP/3 foi. Cada um vive em seu próprio módulo; importe apenas o que for usar.
 
 ### Códigos de status
 
@@ -2621,12 +2625,12 @@ import stdlib::http::jwt::*;
 fn main() -> i32 {
     let token: string = "eyJ.eyJ.sig";
     let r: !JwtClaims = jwt_verify(token, "my-secret-key");
-    if r.ok {
-        let claims: JwtClaims = r.val;
+    if r.is_ok() {
+        let claims: JwtClaims = r.unwrap();
         println!("subject:", claims.sub);
         println!(format!("exp={} iat={}", claims.exp, claims.iat));
     } else {
-        println!("rejected:", r.err);
+        println!("rejected:", r.unwrap_err());
     }
     return 0;
 }
@@ -2715,8 +2719,8 @@ fn main() -> i32 {
     defer cfg.free();
 
     let ts: !*TlsStream = TlsStream::connect("nghttp2.org", 443, cfg);
-    if !ts.ok { println!("tls:", ts.err); return 1; }
-    let stream: *TlsStream = ts.val;
+    if ts.is_err() { println!("tls:", ts.unwrap_err()); return 1; }
+    let stream: *TlsStream = ts.unwrap();
 
     if !stream.alpn().eq("h2") {
         println!("server did not negotiate h2");
@@ -2725,15 +2729,16 @@ fn main() -> i32 {
     }
 
     let hc: !*H2Conn = H2Conn::over(stream);
-    if !hc.ok { stream.close(); return 1; }
-    let h2: *H2Conn = hc.val;
+    if hc.is_err() { stream.close(); return 1; }
+    let h2: *H2Conn = hc.unwrap();
     defer h2.close();
 
     let extras: *Vector<*HpackHeader> = Vector::new();
     let r: !*H2Response = h2.request("GET", "/", "nghttp2.org", "https", extras, "");
-    if r.ok {
-        println!("status:", r.val.status);
-        println!("body bytes:", r.val.body.len());
+    if r.is_ok() {
+        let resp: *H2Response = r.unwrap();
+        println!("status:", resp.status);
+        println!("body bytes:", resp.body.len());
     }
     return 0;
 }
@@ -2744,42 +2749,14 @@ No lado servidor, `h2_serve(stream, handler)` conduz uma conexão `h2`-ALPN já 
 > [!note] Limitações da v1
 > O servidor HTTP/2 executa handlers de forma síncrona dentro do loop de leitura, então requisições concorrentes em uma mesma conexão são serializadas na etapa do handler. Não há suporte para PUSH_PROMISE, tratamento de prioridades ou trailers.
 
-### HTTP/3
+### HTTP/3 — removido na 0.9.0 (volta sobre o transporte QUIC puro-Glide)
 
-`stdlib::http::h3` executa HTTP/3 sobre QUIC (UDP), apoiado por ngtcp2 + nghttp3. O ponto de entrada do servidor espelha `https_listen` — mesmo layout de cert/chave PEM, mesmo formato de handler:
+Versões anteriores traziam um módulo `stdlib::http::h3` que executava HTTP/3 sobre QUIC apoiado pelas bibliotecas C **ngtcp2 + nghttp3 + OpenSSL-QUIC**. O Glide 0.9.0 tornou a toolchain autossuficiente — sem OpenSSL, sem curl, sem TLS em C de terceiros — e toda essa pilha de HTTP/3 foi removida junto com suas dependências. Hoje não existem `http3_listen`, `h3_make_self_signed_cert` nem `http3_get`; importar `stdlib::http::h3` não resolve.
 
-```glide
-pub fn http3_listen(port: i32, cert_path: string, key_path: string,
-                    handler: fn(*HttpRequest) -> HttpResponse) -> !i32
+O HTTP/3 vai voltar, desta vez escrito inteiramente em Glide. A base já vive em `stdlib::net::quic` — um transporte QUIC puro-Glide que implementa a proteção de pacotes e o key-schedule das RFCs 9000/9001 sobre a mesma pilha TLS 1.3 puro-Glide que o servidor HTTPS usa. É encanamento no nível de transporte, ainda não conectado a uma API pública de HTTP/3, então trate-o como base interna e não como algo sobre o qual construir.
 
-pub fn h3_make_self_signed_cert(cert_path: string, key_path: string,
-                                cn: string, days: i32) -> !i32
-```
-
-`http3_listen` faz o bind da porta UDP e fica em loop aceitando conexões para sempre; uma única thread C leitora possui o socket e demultiplexa até 64 conexões simultâneas, despachando cada uma para seu handler em sua própria thread. Retorna `!i32` para que uma falha de bind, certificado ou chave apareça como `err`. Use `h3_make_self_signed_cert` para gerar um certificado descartável para testes locais.
-
-```glide
-import stdlib::http::*;
-import stdlib::http::h3::*;
-
-fn root(req: *HttpRequest) -> HttpResponse {
-    return HttpResponse::ok().body("hello over QUIC");
-}
-
-fn main() -> !i32 {
-    h3_make_self_signed_cert("cert.pem", "key.pem", "localhost", 365)?;
-    http3_listen(443, "cert.pem", "key.pem", root)?;
-    return ok(0);
-}
-```
-
-O módulo também inclui um cliente HTTP/3 — `http3_get(url, tls_insecure)` e o mais completo `http3_request(method, url, extra_headers, ...)` — além de um `H3SessionCache` para persistir tickets de sessão QUIC entre execuções e habilitar retomada mais rápida.
-
-> [!try] Teste sem um certificado público
-> Gere um certificado autoassinado com `h3_make_self_signed_cert`, inicie o servidor e acesse-o com um cliente capaz de HTTP/3 (`curl --http3 -k https://localhost/`). O `-k` ignora a verificação do certificado autoassinado.
-
-> [!note] Limitações da v1
-> Recursos no nível de stream dentro de uma conexão — PUSH de servidor HTTP/3, corpos de resposta em streaming e 0-RTT — ainda não são suportados; cada conexão aceita serve uma requisição/resposta e é encerrada.
+> [!note] O que usar enquanto isso
+> Para HTTP criptografado hoje, recorra a `https_listen` (HTTP/1.1 + HTTP/2 via ALPN) no servidor e ao `HttpClient` (com `c.http2 = true`) no cliente — ambos rodam sobre a pilha puro-Glide `stdlib::net::tls`, sem bibliotecas externas. O HTTP/3 retorna assim que o transporte QUIC for promovido a um módulo HTTP/3 estável.
 
 ## Juntando tudo: uma API JSON completa
 
@@ -2956,8 +2933,8 @@ Esse é o ciclo completo: um recurso tipado, estado compartilhado, extração ti
 ## Recapitulação
 
 > [!recap]
-> Um handler é `fn(*HttpRequest) -> HttpResponse`. Sirva-o com `http_listen(port, handler)` (loop de aceitação único), `https_listen` (TLS + HTTP/2 gratuito via ALPN), ou `http_listen_workers[_blocking]` para pools multi-core — todos retornam `!i32`, então propagre o erro de bind com `?`, e todos executam **corrotina-por-conexão** para que um processo mantenha dezenas de milhares de conexões ativas. Leia requisições com `req.param` / `query` / `header` / `body_json`; construa respostas encadeando `HttpResponse::ok().json_of(...)` etc. `Router` despacha por método + padrão (parâmetros `:id`, wildcards `*rest`), com cadeias de middleware, sub-roteadores `scope` e um slot `state` compartilhado. A **DSL de atributos** (`@get`/`@post`/… + `@listen`, ou `routes!(r)` para controle manual e testes) declara rotas junto aos seus handlers; **handlers tipados** (`@handler` com `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, `Form`, `MultipartForm`, …) extraem params automaticamente e serializam resultados, transformando análise/validação/status-de-erro em 400/422/401/404 de graça. JSON binding é uma única trait, `JsonBind`. Além do básico: streaming em chunks e SSE (no servidor bloqueante), arquivos estáticos e uploads com gzip, o `HttpClient` para chamadas de saída, e os módulos de nível mais baixo de HTTP/2, HTTP/3, JWT, proxy reverso e códigos de status.
+> Um handler é `fn(*HttpRequest) -> HttpResponse`. Sirva-o com `http_listen(port, handler)` (loop de aceitação único), `https_listen` (TLS + HTTP/2 gratuito via ALPN), ou `http_listen_workers[_blocking]` para pools multi-core — todos retornam `!i32`, então propagre o erro de bind com `?`, e todos executam **corrotina-por-conexão** para que um processo mantenha dezenas de milhares de conexões ativas. Leia requisições com `req.param` / `query` / `header` / `body_json`; construa respostas encadeando `HttpResponse::ok().json_of(...)` etc. `Router` despacha por método + padrão (parâmetros `:id`, wildcards `*rest`), com cadeias de middleware, sub-roteadores `scope` e um slot `state` compartilhado. A **DSL de atributos** (`@get`/`@post`/… + `@listen`, ou `routes!(r)` para controle manual e testes) declara rotas junto aos seus handlers; **handlers tipados** (`@handler` com `Json<T>`, `Path<T>`, `Query<T>`, `State<T>`, `Bearer`, `Form`, `MultipartForm`, …) extraem params automaticamente e serializam resultados, transformando análise/validação/status-de-erro em 400/422/401/404 de graça. JSON binding é uma única trait, `JsonBind`. Além do básico: streaming em chunks e SSE (no servidor bloqueante), arquivos estáticos e uploads com gzip, o `HttpClient` para chamadas de saída, e os módulos de nível mais baixo de HTTP/2, JWT, proxy reverso e códigos de status (o HTTP/3 foi removido na 0.9.0 e volta mais tarde sobre o transporte QUIC puro-Glide).
 
 ## O que vem a seguir
 
-Um serviço em execução só é confiável se você consegue provar que funciona. O próximo capítulo — [Testes e benchmarks](/book/32-testing-and-benchmarks) — cobre `glide test`, as macros de asserção e como medir desempenho com `glide bench` (incluindo o padrão `routes!(r)` + `r.dispatch(&req)` para testar handlers sem nenhum socket envolvido).
+Um serviço em execução só é confiável se você consegue provar que funciona. O próximo capítulo — [Testes e benchmarks](/book/37-testing-and-benchmarks) — cobre `glide test`, as macros de asserção e como medir desempenho com `glide bench` (incluindo o padrão `routes!(r)` + `r.dispatch(&req)` para testar handlers sem nenhum socket envolvido).

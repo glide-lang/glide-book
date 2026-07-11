@@ -2,14 +2,17 @@
 
 # Prelude e built-ins
 
-Todo programa Glide começa com um punhado de nomes já em escopo. Esses são o *prelude*: a família de macros `println!`, as primitivas brutas de heap (`malloc`/`calloc`/`free`/`sizeof`), construção de canais, acessadores de argumentos da CLI, os hooks do escalonador cooperativo, as macros de pânico/assert, introspecção de memória do processo e o tipo genérico [`Pair<K, V>`](#pair-k-v).
+Todo programa Glide começa com um punhado de nomes já em escopo. Esses são o *prelude*: a família de macros `println!` (incluindo `dbg!`), os construtores de resultado/opção (`ok`/`err`/`some`/`none`), o tipo [`Vector`](/book/14-vectors) com seu construtor `vec_of!`, as primitivas brutas de heap (`malloc`/`calloc`/`free`/`sizeof`), construção de canais, acessadores de argumentos da CLI, os hooks do escalonador cooperativo, as macros de pânico/assert, introspecção de memória do processo, os traits marcadores de operador (`Display`/`Eq`/`Ord`/`Add`/…) e o tipo genérico [`Pair<K, V>`](#pair-k-v). Nada disso precisa de `import`.
 
 Dois tipos de built-in vivem aqui, e a distinção importa:
 
 - **Built-ins de codegen** — declarados como stubs `extern fn` / `macro` cujos corpos o compilador reduz diretamente a C em cada ponto de chamada (sem implementação em Glide). `malloc`, `make_chan`, `args_at`, `printf`, `sleep_ms`, etc. O stub existe apenas para que hover/goto/completion sejam resolvidos e para que o tipador não sinalize a chamada de runtime implícita.
-- **Macros** — `println!`, `print!`, `format!`, `panic!`, `assert!`, `todo!`, `unimplemented!`, `unreachable!`. Estas se expandem em tempo de compilação; as macros de diagnóstico reduzem a uma única chamada `__glide_panic(msg, file, line)` carregando a localização do código-fonte.
+- **Macros** — `println!`, `print!`, `format!`, `dbg!`, `vec_of!`, `panic!`, `assert!`, `todo!`, `unimplemented!`, `unreachable!`. Estas se expandem em tempo de compilação; as macros de diagnóstico reduzem a uma única chamada `__glide_panic(msg, file, line)` carregando a localização do código-fonte.
+- **Construtores builtin** — `ok(v)` / `err(msg)` constroem um resultado `!T`; `some(v)` / `none()` constroem uma opção `?T`. Eles reduzem diretamente ao valor de resultado/opção em cada ponto de chamada — note que todos os quatro levam parênteses, `none()` incluído.
 
 Alguns itens (`mem_rss_mb`, `mem_rss_bytes`, `Pair::new`) são `pub fn`s comuns com corpos Glide reais — invólucros finos sobre os símbolos de runtime emitidos pelo codegen.
+
+Os nomes de nível mais alto do prelude têm, cada um, um capítulo dedicado — [erros como valores](/book/04-errors-as-values) para `?T`/`!T`, [vetores](/book/14-vectors) para `Vector`/`vec_of!` e [structs, enums, traits, generics](/book/07-structs-enums-traits-generics) para os traits marcadores. Este capítulo documenta a própria superfície sempre em escopo; as seções abaixo dão o essencial.
 
 ## Importação
 
@@ -22,6 +25,12 @@ Nenhuma importação necessária — esses nomes estão sempre em escopo.
 | `println!` | macro | `macro println!($($arg:expr),*)` |
 | `print!` | macro | `macro print!($($arg:expr),*)` |
 | `format!` | macro | `macro format!($($arg:expr),*)` |
+| `dbg!` | macro | `macro dbg!($e:expr)` |
+| `vec_of!` | macro | `macro vec_of!($($arg:expr),*)` |
+| `ok` / `err` | construtor builtin | `ok(v) -> !T` / `err(msg) -> !T` |
+| `some` / `none` | construtor builtin | `some(v) -> ?T` / `none() -> ?T` |
+| `Vector<T>` | tipo builtin | `struct Vector<T>` (veja o [cap. 14](/book/14-vectors)) |
+| `Display`/`Eq`/`Ord`/`Add`/… | traits marcadores | traits de sobrecarga de operador/formatação |
 | `printf` | codegen `extern fn` | `extern fn printf(fmt: string, ...) -> i32` |
 | `make_chan` | codegen `extern fn` | `extern fn make_chan(cap: i32)` |
 | `malloc` | codegen `extern fn` | `extern fn malloc(n: usize) -> *void` |
@@ -108,7 +117,7 @@ let b: string = "count: ${n}, double: ${n * 2}";
 ```
 
 > [!note]
-> Glide atualmente não expõe um auxiliar `free` para a `string` retornada por `format!`. Por enquanto, trate seu tempo de vida como trataria qualquer ponteiro de heap.
+> A `string` retornada por `format!` é uma `string` comum com posse — ela se descarta sozinha quando sua ligação sai de escopo, e resultados efêmeros (um `format!` passado direto para outra chamada) são recuperados pelo compilador a custo zero. Você nunca a libera manualmente. Veja o [modelo de memória](/book/05-memory-model) para saber como o auto-drop rastreia strings.
 
 > [!tip]
 > Prefira a interpolação `${expr}` para legibilidade e `format!("{}", …)` quando quiser os marcadores e os valores visualmente separados (p. ex., construir um template uma vez e preenchê-lo).
@@ -132,6 +141,108 @@ fn main() -> i32 {
 
 > [!mistake]
 > Especificadores incompatíveis com os tipos dos argumentos são **comportamento indefinido** no nível C — Glide não valida a string de formato. `printf("%d\n", "oops")` compila, mas é UB. Use `println!`/`format!` a menos que precise especificamente de flags de formato C.
+
+### `dbg!`
+
+A contraparte de depuração do `println!`. `dbg!(expr)` avalia `expr`, imprime `[dbg arquivo:linha] = valor` no **stderr** e **retorna o valor sem alterá-lo** — assim você pode envolver qualquer subexpressão sem reestruturar o código. Diferente do `println!` (que permanece compacto), o `dbg!` **imprime formatado** (pretty-print), com structs em várias linhas.
+
+```glide
+struct Config {
+    host: string,
+    port: i32,
+    tls: bool,
+}
+
+fn main() -> i32 {
+    let n: i32 = 7;
+
+    // dbg! retorna seu argumento, então cabe dentro de uma expressão
+    let doubled: i32 = dbg!(n) * 2;          // [dbg …:… ] = 7
+    println!("doubled:", doubled);            // doubled: 14
+
+    let c: *Config = Config { host: "localhost", port: 8080, tls: true };
+    println!(c);                              // Config { host: "localhost", port: 8080, tls: true }
+    dbg!(c);                                  // formatado, um campo por linha:
+    // [dbg …:… ] = Config {
+    //   host: "localhost",
+    //   port: 8080,
+    //   tls: true
+    // }
+    return 0;
+}
+```
+
+> [!tip]
+> Como o `dbg!` escreve no stderr e retorna sua entrada, ele deixa o stdout e o fluxo de controle do programa intactos — insira, leia o rastro, remova. `println!`/`print!`/`format!` escrevem no stdout.
+
+## Construtores de resultado e opção
+
+`!T` é um **resultado** (um valor ou uma mensagem de erro) e `?T` é uma **opção** (um valor ou nada). Quatro builtins do prelude os constroem — todos levam parênteses:
+
+| Construtor | Constrói | Significado |
+| --- | --- | --- |
+| `ok(v)` | `!T` | sucesso carregando `v` |
+| `err(msg)` | `!T` | falha carregando a `string` `msg` |
+| `some(v)` | `?T` | valor presente `v` |
+| `none()` | `?T` | valor ausente |
+
+Inspecione e desembrulhe com **métodos** — `.is_ok()`/`.is_err()`, `.is_some()`/`.is_none()`, `.unwrap()`, `.unwrap_err()`, `.unwrap_or(x)`, `.expect(msg)`, `.map(f)`, `.and_then(f)`, `.ok_or(msg)`, `.filter(pred)`. Propague uma falha com o pós-fixo `?` e forneça um padrão com `??`.
+
+```glide
+fn find(k: i32) -> ?i32 {
+    if k > 0 {
+        return some(k * 2);
+    }
+    return none();
+}
+
+fn parse(s: string) -> !i32 {
+    if s.eq("") {
+        return err("empty");
+    }
+    return ok(42);
+}
+
+fn main() -> i32 {
+    let o: ?i32 = find(3);
+    println!("is_some:", o.is_some());                 // is_some: true
+    println!("unwrap:", o.unwrap());                   // unwrap: 6
+    println!("unwrap_or:", find(-1).unwrap_or(99));    // unwrap_or: 99
+
+    // map / and_then / filter recebem uma fn anônima
+    let m: ?i32 = find(3).map(fn(x: i32) -> i32 { return x + 1; });
+    println!("map:", m.unwrap());                      // map: 7
+
+    let r: !i32 = parse("data");
+    println!("is_ok:", r.is_ok(), "value:", r.unwrap());  // is_ok: true value: 42
+    let e: !i32 = parse("");
+    println!("error:", e.unwrap_err());                // error: empty
+    return 0;
+}
+```
+
+> [!mistake]
+> Os antigos campos `.ok` / `.err` / `.val` estão **deprecados** — use os métodos acima. E `.unwrap()` agora **entra em pânico** (imprime a falha e aborta) quando o valor não está presente, então recorra a ele apenas após uma checagem `.is_ok()`/`.is_some()`, ou use `.unwrap_or(x)` / `??` para um fallback.
+
+A família completa de métodos, a propagação `?`/`??` e a forma opção-resultado `?!T` estão em [erros como valores](/book/04-errors-as-values).
+
+## Construindo um `Vector`: `vec_of!`
+
+`Vector<T>` é o array crescível, sempre em escopo. `vec_of!(a, b, c)` é um builtin do prelude que aloca um `*Vector<T>` e o preenche — o tipo do elemento `T` é inferido pelo primeiro argumento, e todos os elementos devem compartilhá-lo.
+
+```glide
+fn main() -> i32 {
+    let nums: *Vector<i32> = vec_of!(10, 20, 30);
+    println!("len:", nums.len(), "first:", nums.get(0));   // len: 3 first: 10
+
+    let names = vec_of!("alice", "bob");                   // *Vector<string>
+    println!("name0:", names.get(0));                      // name0: alice
+    return 0;
+}
+```
+
+> [!note]
+> `vec_of!` serve apenas para construir um `Vector` a partir de valores conhecidos. A API completa — `push`/`get`/`len`/iteração/ordenação — e o modelo de memória para vetores com posse estão em [vetores](/book/14-vectors).
 
 ## Canais
 
@@ -230,8 +341,10 @@ fn main() -> i32 {
     defer free(buf as *void);
 
     // sizeof funciona também em instanciações genéricas
-    println!("sizeof Item =", sizeof(Item));
-    println!("sizeof Pair<i32,i32> =", sizeof(Pair<i32, i32>));
+    let pr: *Pair<i32, i32> = malloc(sizeof(Pair<i32, i32>)) as *Pair<i32, i32>;
+    println!("sizeof Item =", sizeof(Item));                 // sizeof Item = 0x8
+    println!("sizeof Pair<i32,i32> =", sizeof(Pair<i32, i32>));  // ... = 0x8
+    free(pr as *void);
     return 0;
 }
 ```
@@ -435,6 +548,55 @@ fn main() -> i32 {
 
 > [!note]
 > `Pair::new` é implementado em Glide como `malloc(sizeof(Pair<K, V>)) as *Pair<K, V>` mais dois stores de campo — o `divmod` manual acima é exatamente o que `Pair::new` faz internamente. Libere um `Pair` com `free(p as *void)`; se um campo for ele próprio um ponteiro de heap, libere-o primeiro.
+
+## Traits marcadores
+
+Os traits de operador e de formatação são injetados automaticamente, então você faz `impl` deles sem importar nada. Implementar um ensina ao compilador como o operador correspondente (ou o `println!`) se comporta no seu tipo.
+
+| Trait | Método | Habilita |
+| --- | --- | --- |
+| `Display` | `fn to_string(self) -> string` | renderização personalizada em `println!`/`print!`/`format!`/`dbg!` |
+| `Eq` | `fn eq(self, other: *Self) -> bool` | `==` / `!=` |
+| `Ord` | `fn cmp(self, other: *Self) -> i32` | `<` `<=` `>` `>=` |
+| `Add` | `fn add(self, other: *Self) -> *Self` | `+` |
+| `Sub` | `fn sub(self, other: *Self) -> *Self` | `-` |
+| `Mul` | `fn mul(self, other: *Self) -> *Self` | `*` |
+| `Div` | `fn div(self, other: *Self) -> *Self` | `/` |
+| `Rem` | `fn rem(self, other: *Self) -> *Self` | `%` |
+
+Structs e tuplas já comparam **por valor**, campo a campo, então você só implementa `Eq`/`Ord` para sobrescrever isso ou para satisfazer um limite genérico. Uma struct sem `impl Display` recorre a uma renderização automática `Name { campo: valor, … }`, de modo que imprimir sempre funciona.
+
+```glide
+struct V2 {
+    x: i32,
+    y: i32,
+}
+
+impl Add for V2 {
+    fn add(self, other: *V2) -> *V2 {
+        let r: *V2 = V2 { x: self.x + other.x, y: self.y + other.y };
+        return r;
+    }
+}
+
+impl Display for V2 {
+    fn to_string(self) -> string {
+        return "(${self.x}, ${self.y})";
+    }
+}
+
+fn main() -> i32 {
+    let a: *V2 = V2 { x: 1, y: 2 };
+    let b: *V2 = V2 { x: 3, y: 4 };
+    let sum: *V2 = a + b;                     // usa o impl de Add
+    println!(sum.to_string());               // (4, 6)
+    println!("strings equal:", "ab" == "ab");  // strings equal: true
+    return 0;
+}
+```
+
+> [!note]
+> Esses traits também funcionam como limites genéricos — `fn max<T: Ord>(a: T, b: T) -> T` aceita qualquer tipo que faça `impl Ord`. Operadores built-in sobre primitivos (`3 < 5`, `"a" == "b"`) funcionam diretamente, mas o *limite* `T: Ord` é satisfeito apenas por tipos com um `impl` explícito. Declarações de trait, métodos padrão e limites estão em [structs, enums, traits, generics](/book/07-structs-enums-traits-generics).
 
 ## Símbolos internos do runtime
 

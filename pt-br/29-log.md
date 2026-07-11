@@ -111,7 +111,7 @@ A forma mais rápida de registrar logs. As funções livres e as macros `!` rote
 
 ### Macros `!` (estilo println!)
 
-`info!(fmt, args…)` formata exatamente como `format!`/`println!` e registra o resultado no nível correspondente. A macro expande para `stdlib::log::info(format!(fmt, args…))`, portanto usa o caminho completo do módulo e resolve independentemente de como você importou. Sem string de formato, um `{}` é sintetizado por argumento.
+`info!(fmt, args…)` formata exatamente como `format!`/`println!` e registra o resultado no nível correspondente. A macro expande para `stdlib::log::info(format!(fmt, args…))`, portanto usa o caminho completo do módulo e resolve independentemente de como você importou. Sem string de formato, um `{}` é sintetizado por argumento. Como a mensagem passa por `format!`, tanto placeholders posicionais `{}` (`info!("x={}", x)`) quanto interpolação inline `${expr}` (`info!("x=${x}")`) funcionam.
 
 | Macro | Nível |
 | --- | --- |
@@ -288,7 +288,10 @@ No formato KV, as mesmas chamadas `logv` / `logv_at` são renderizadas com os ex
 import stdlib::log::*;
 
 fn main() -> i32 {
-    let l: *Logger = LoggerBuilder::new().format(LOG_FMT_KV).build();
+    let l: *Logger = LoggerBuilder::new()
+        .format(LOG_FMT_KV)
+        .timestamps(LOG_TS_NONE)
+        .build();
 
     let extras: *Vector<string> = Vector::new();
     extras.push("port");  extras.push("8080");
@@ -297,7 +300,7 @@ fn main() -> i32 {
     // level=INFO msg=listening port=8080 tls=on
 
     l.logv_at(LOG_ERROR, "boom", "server.glide", 128, extras);
-    // level=ERROR msg=boom file=server.glide line=128 port=8080 tls=on
+    // level=ERROR msg=boom port=8080 tls=on file=server.glide line=128
     return 0;
 }
 ```
@@ -445,7 +448,7 @@ fn render(line: string) {
 
 fn main() -> i32 {
     let f: LogField = LogField { key: "user", value: "alice" };
-    println!("field {}={}", f.key, f.value);
+    println!("field ${f.key}=${f.value}");
 
     let l: *Logger = LoggerBuilder::new()
         .format(LOG_FMT_KV)

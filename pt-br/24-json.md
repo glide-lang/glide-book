@@ -29,6 +29,7 @@ import stdlib::json::*;
 | `get_string/get_int/get_bool/get_float/get_object/get_array` | tipados (`-> !T`) | Leituras obrigatórias com verificação de tipo. |
 | `opt_string/opt_int/opt_bool/opt_float` | tipados (`-> ?T`) | Leituras opcionais com verificação de tipo. |
 | `get_any` | tipado | Passagem direta de qualquer tipo. |
+| `free` | ciclo de vida | Libera recursivamente uma árvore parseada / construída (seguro em `null`). |
 
 ## Constantes de tipo
 
@@ -46,7 +47,7 @@ Todo `JsonValue` carrega uma tag `kind: i32` extraída destes valores `pub const
 
 ```glide
 let v: *JsonValue = JsonValue::parse("[1,2,3]");
-if v.kind == JSON_ARRAY { println!("array of", v.len()); }
+if v.kind == JSON_ARRAY { println!("array of ${v.len()}"); }
 ```
 
 ## A struct JsonValue
@@ -78,7 +79,7 @@ Cada construtor aloca um novo `*JsonValue` no heap.
 | `null` | `fn null() -> *JsonValue` | JSON `null`. |
 | `bool` | `fn bool(b: bool) -> *JsonValue` | Booleano JSON. |
 | `int` | `fn int(n: i32) -> *JsonValue` | Inteiro JSON (permanece inteiro até ser parseado de volta como float). |
-| `float` | `fn float(f: f64) -> *JsonValue` | Float JSON; sempre emite como float, mesmo para valores inteiros. |
+| `float` | `fn float(f: f64) -> *JsonValue` | Float JSON. Na emissão, zeros à direita são removidos — um valor inteiro como `3.0` é renderizado como `3`. |
 | `string` | `fn string(s: string) -> *JsonValue` | String JSON; escapada no momento da emissão, então passe texto bruto. |
 | `array` | `fn array() -> *JsonValue` | Array vazio; preencha com `arr_push`. |
 | `object` | `fn object() -> *JsonValue` | Objeto vazio; preencha com `obj_set`. |
@@ -87,12 +88,12 @@ Cada construtor aloca um novo `*JsonValue` no heap.
 println!(JsonValue::null().emit());          // null
 println!(JsonValue::bool(true).emit());      // true
 println!(JsonValue::int(42).emit());         // 42
-println!(JsonValue::float(3.14).emit());     // 3.140000
+println!(JsonValue::float(3.14).emit());     // 3.14
 println!(JsonValue::string("hi").emit());    // "hi"
 ```
 
 > [!note]
-> `int` e `float` são tipos distintos. `JsonValue::float(3.0).emit()` produz `3.000000`, nunca `3` — não há promoção automática. Escolha o construtor que corresponde ao formato que você quer transmitir.
+> `int` e `float` são tipos distintos, e os acessores tipados os tratam de forma diferente (`get_int` rejeita um float JSON; `get_float` aceita ambos). Na `emit`, porém, o `format!` remove zeros à direita, então um float de valor inteiro é renderizado como um inteiro: `JsonValue::float(3.0).emit()` é `3`, não `3.0`. Um float fracionário mantém seus dígitos (`3.14`).
 
 ## Parseamento e serialização
 
@@ -135,7 +136,7 @@ fn main() -> i32 {
 pub fn emit(self: *JsonValue) -> string
 ```
 
-Serializa para uma string compacta (sem espaços em branco). O resultado pertence ao chamador no heap. Floats são renderizados com a formatação padrão de `f64` do `format!` (ex.: `3.140000`). Um ponteiro `null` emite como `"null"`.
+Serializa para uma string compacta (sem espaços em branco). O resultado pertence ao chamador no heap. Floats são renderizados com a formatação padrão de `f64` do `format!`, que remove zeros à direita — `3.14` continua `3.14`, mas um valor inteiro como `3.0` emite como `3`. Um ponteiro `null` emite como `"null"`.
 
 ```glide
 let o: *JsonValue = JsonValue::object();
@@ -215,7 +216,7 @@ fn main() -> i32 {
     root.obj_set("note", JsonValue::null());
 
     println!(root.emit());
-    // {"ok":true,"nums":[1,2,2.500000],"addr":{"city":"Rio"},"note":null}
+    // {"ok":true,"nums":[1,2,2.5],"addr":{"city":"Rio"},"note":null}
     return 0;
 }
 ```
@@ -258,7 +259,7 @@ Esses nunca falham — coercem ou retornam um valor zero quando o `kind` não co
 
 ```glide
 println!(JsonValue::float(3.9).as_int());    // 3
-println!(JsonValue::int(7).as_float());      // 7.0
+println!(JsonValue::int(7).as_float());      // 7
 println!(JsonValue::int(1).as_bool());       // false  (sem coerção truthy)
 println!(JsonValue::null().is_null());       // true
 ```
@@ -281,7 +282,7 @@ Leem um campo nomeado com verificação de tipo. Cada um existe em uma forma obr
 | `get_object` | `fn get_object(self, key: string) -> !*JsonValue` | chave ausente, valor `null`, ou não é um objeto. |
 | `get_array` | `fn get_array(self, key: string) -> !*JsonValue` | chave ausente, valor `null`, ou não é um array. |
 
-Chamar qualquer `get_*` em um `self` que não é objeto retorna `err("not an object")`. Chaves ausentes produzem `missing key "<key>"`; incompatibilidades de tipo produzem `field "<key>" is not <want>`. Propague com `?` ou inspecione `.ok` / `.err` / `.val`.
+Chamar qualquer `get_*` em um `self` que não é objeto retorna `err("not an object")`. Chaves ausentes produzem `missing key "<key>"`; incompatibilidades de tipo produzem `field "<key>" is not <want>`. Propague com `?` ou inspecione com `.is_ok()` / `.unwrap()` / `.unwrap_err()`.
 
 ```glide
 import stdlib::json::*;
@@ -297,7 +298,7 @@ fn main() -> !i32 {
     println!(name, age, on, sc);
 
     let r: !i32 = v.get_int("missing");
-    if !r.ok { println!(r.err); }   // missing key "missing"
+    if !r.is_ok() { println!(r.unwrap_err()); }   // missing key "missing"
     return ok(0);
 }
 ```
@@ -326,7 +327,7 @@ fn main() -> !i32 {
 }
 ```
 
-Tratamento de erros sem `?` — inspecione `.ok` / `.err` e ramifique:
+Tratamento de erros sem `?` — inspecione com `.is_ok()` / `.unwrap_err()` e ramifique:
 
 ```glide
 import stdlib::json::*;
@@ -335,14 +336,14 @@ fn main() -> i32 {
     let v: *JsonValue = JsonValue::parse("{\"age\":\"30\"}");
 
     let r: !i32 = v.get_int("age");        // age é uma string
-    if !r.ok { println!(r.err); }          // field "age" is not an int
+    if !r.is_ok() { println!(r.unwrap_err()); }   // field "age" is not an int
 
     let m: !string = v.get_string("name"); // ausente
-    if !m.ok { println!(m.err); }          // missing key "name"
+    if !m.is_ok() { println!(m.unwrap_err()); }   // missing key "name"
 
     let scalar: *JsonValue = JsonValue::int(5);
     let bad: !i32 = scalar.get_int("x");   // self não é um objeto
-    if !bad.ok { println!(bad.err); }      // not an object
+    if !bad.is_ok() { println!(bad.unwrap_err()); }   // not an object
     return 0;
 }
 ```
@@ -357,12 +358,12 @@ fn main() -> i32 {
     let v: *JsonValue = JsonValue::parse("{\"a\":3,\"b\":3.0}");
 
     let bi: !i32 = v.get_int("b");
-    if !bi.ok { println!(bi.err); }    // field "b" is not an int
+    if !bi.is_ok() { println!(bi.unwrap_err()); }    // field "b" is not an int
 
     let af: !f64 = v.get_float("a");
-    if af.ok { println!(af.val); }     // 3.0  (int promovido)
+    if af.is_ok() { println!(af.unwrap()); }     // 3  (int promovido)
     let bf: !f64 = v.get_float("b");
-    if bf.ok { println!(bf.val); }     // 3.0
+    if bf.is_ok() { println!(bf.unwrap()); }     // 3
     return 0;
 }
 ```
@@ -385,7 +386,7 @@ fn main() -> i32 {
     let v: *JsonValue = JsonValue::parse("{\"nick\":\"al\",\"n\":5}");
 
     match v.opt_string("nick") {
-        some(s) => println!("nick=", s),
+        some(s) => println!("nick=${s}"),
         none()  => println!("no nick"),
     }
 
@@ -393,7 +394,7 @@ fn main() -> i32 {
     println!(port);
 
     let fl: ?f64 = v.opt_float("n");             // int promovido para f64
-    if fl.has { println!(fl.val); }              // 5.0
+    if fl.has { println!(fl.val); }              // 5
 
     let nope: ?i32 = v.opt_int("nick");          // tipo errado -> none
     if !nope.has { println!("not an int"); }
@@ -425,12 +426,36 @@ fn main() -> i32 {
 }
 ```
 
+## Liberando uma árvore
+
+Todo construtor e `JsonValue::parse` retorna um `*JsonValue` no heap; esses nós são alocações brutas, não locais com auto-drop. Quando você terminou de usar uma árvore, `free` a recupera:
+
+```glide
+pub fn free(self: *JsonValue)
+```
+
+`free` percorre a árvore e libera os vetores `arr` / `obj_keys` / `obj_vals` de cada nó, depois o nó raiz em si — uma única chamada libera toda a estrutura. É seguro em um ponteiro `null`. Payloads de string são gerenciados por arena e recuperados com a arena, não aqui. Combine um `parse` com `defer`:
+
+```glide
+import stdlib::json::*;
+
+fn main() -> !i32 {
+    let v: *JsonValue = JsonValue::parse("{\"nums\":[1,2,3]}");
+    defer v.free();
+    println!(v.get_array("nums")?.len());   // 3
+    return ok(0);
+}
+```
+
+> [!note]
+> `free` é recursivo, mas libera cada filho exatamente uma vez, através do buffer do Vector do pai — filhos de array/objeto vivem *por valor* dentro do pai, então não há double-free por elemento. Scripts de vida curta podem pular o `free` (o SO recupera na saída); serviços de longa duração devem liberar árvores que não usam mais.
+
 ## O trait JsonBind
 
 ```glide
 pub trait JsonBind {
     fn from_json(v: *JsonValue) -> !Self;
-    fn to_json(self: *Self) -> *JsonValue;
+    fn to_json(self) -> *JsonValue;
 }
 ```
 
@@ -475,7 +500,7 @@ fn main() -> !i32 {
 ```
 
 > [!tip]
-> `to_json` recebe `self: *Self`. Em um valor de pilha `p`, chame como `(&p).to_json()`. Em um `*Pet` do heap você já tem um ponteiro, então `p.to_json()` funciona diretamente.
+> O receptor de `to_json` é `self` (que é `self: *Self`, um ponteiro). Em um valor de pilha `p`, chame como `(&p).to_json()`. Em um `*Pet` do heap você já tem um ponteiro, então `p.to_json()` funciona diretamente.
 
 ### Implementação genérica para `Vector<T>`
 
@@ -485,8 +510,11 @@ impl<T: JsonBind> JsonBind for Vector<T>
 
 Qualquer `Vector<T>` cujo `T` implementa `JsonBind` também é bindável para JSON: um array JSON mapeia para um `Vector<T>` e vice-versa. Falhas de `from_json` no nível do elemento sobem via `?`, portanto o primeiro elemento inválido falha o parse inteiro — não há ignoramento silencioso. Arrays vazios parseiam para vetores vazios; entrada que não é array resulta em erro com `"expected array"`.
 
+A macro `@derive(JsonBind)` vive no submódulo `stdlib::json::derive`, então derivar exige um segundo import junto de `stdlib::json`:
+
 ```glide
 import stdlib::json::*;
+import stdlib::json::derive::*;
 
 @derive(JsonBind)
 struct Pet { pub name: string, pub age: i32 }
@@ -500,22 +528,22 @@ fn main() -> i32 {
     println!(js);   // [{"name":"rex","age":4},{"name":"tom","age":7}]
 
     let good: !Vector<Pet> = Vector::from_json(JsonValue::parse(js));
-    if good.ok { println!(good.val.len()); }   // 2
+    if good.is_ok() { println!(good.unwrap().len()); }   // 2
 
     // um elemento inválido falha o parse inteiro
     let bad: !Vector<Pet> =
         Vector::from_json(JsonValue::parse("[{\"name\":\"a\",\"age\":1},{\"name\":\"b\",\"age\":\"x\"}]"));
-    if !bad.ok { println!(bad.err); }   // field "age" is not an int
+    if !bad.is_ok() { println!(bad.unwrap_err()); }   // field "age" is not an int
 
     // entrada que não é array
     let notarr: !Vector<Pet> = Vector::from_json(JsonValue::parse("{}"));
-    if !notarr.ok { println!(notarr.err); }   // expected array
+    if !notarr.is_ok() { println!(notarr.unwrap_err()); }   // expected array
     return 0;
 }
 ```
 
 > [!tip]
-> Combine a implementação genérica com `@derive(JsonBind)` na sua struct de elemento para obter o caminho `Vector<T>` ⇄ JSON sem nenhum código clichê — o exemplo acima usa `@derive` em `Pet` e nunca escreve `from_json` / `to_json` manualmente.
+> Combine a implementação genérica com `@derive(JsonBind)` na sua struct de elemento para obter o caminho `Vector<T>` ⇄ JSON sem nenhum código clichê — o exemplo acima usa `@derive` em `Pet` e nunca escreve `from_json` / `to_json` manualmente. O `@derive(JsonBind)` reconhece campos primitivos (`int`, `f64`, `bool`, `string`) e suas variantes `?T`; structs ou vetores aninhados em um campo precisam do próprio `@derive` ou de uma impl escrita à mão.
 
 ## A struct JsonParser
 
@@ -539,6 +567,6 @@ O cursor que `JsonValue::parse` usa internamente. É público, mas raramente con
 - `JsonValue::parse` é leniente e nunca retorna um erro; entrada truncada ou malformada produz uma árvore com melhor esforço (um valor sem continuação vira `null`, entrada não parseável vira `JSON_NULL`). Valide `kind` (ou use os acessores `get_*`, que verificam o tipo) antes de confiar nos dados parseados.
 - Escapes `\uXXXX` decodificam para um único `?` — decodificação completa de UTF-16 / surrogate ainda não está implementada.
 - `get_int` rejeita floats JSON (`3.0`) como tipo errado; use `get_float` quando um número puder legitimamente ter parte fracionária. `get_float` aceita ints.
-- `JsonValue::float(n)` sempre emite com parte fracionária (`3.000000`), nunca como inteiro simples. Use `JsonValue::int` para valores inteiros na transmissão.
+- `emit` remove zeros à direita dos floats, então um `JsonValue::float(3.0)` de valor inteiro emite como `3`, indistinguível na transmissão de `JsonValue::int(3)`. A distinção `JSON_INT` vs `JSON_FLOAT` ainda governa as leituras tipadas (`get_int` / `get_float`), apenas não o texto emitido de um número inteiro.
 - `obj_set` acrescenta chaves duplicadas em vez de sobrescrever; `get` retorna a primeira ocorrência. Construa um objeto novo para "substituir" um valor.
 - Os acessores de coerção `as_*` não conseguem distinguir uma chave ausente (`null`) de um valor zero real; recorra a `get_*` / `opt_*` quando isso importar.

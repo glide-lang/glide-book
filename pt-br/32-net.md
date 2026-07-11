@@ -1,12 +1,12 @@
-<!-- desc: A stack de rede completa do Glide — endereçamento IPv4/IPv6 e parsing de SocketAddr, resolução de DNS, cliente e servidor TCP, UDP com multicast IPv4, raw sockets e ICMP ping/traceroute, TLS 1.2/1.3 sobre OpenSSL, cliente WebSocket, um cliente HTTP/1.1 completo (cookies, forms, multipart, JWT, gzip), um servidor HTTP/1.1 com roteamento por método, extractors tipados, cadeias de middleware, CORS, arquivos estáticos, SSE e um reverse proxy, além de clientes HTTP/2 e HTTP/3 e codificação percent-encoding de URL. -->
-<!-- keywords: rede, sockets, TCP, UDP, multicast, raw socket, ICMP, ping, traceroute, DNS, getaddrinfo, endereço IP, IPv4, IPv6, SocketAddr, CIDR, TLS, SSL, OpenSSL, HTTPS, WebSocket, ws, wss, HTTP, HTTP/1.1, HTTP/2, HPACK, HTTP/3, QUIC, cliente, servidor, router, route, middleware, handler, extractor, FromRequest, Json, Path, Bearer, cookies, form, urlencoded, multipart, JWT, gzip, CORS, SSE, server-sent events, arquivos estáticos, reverse proxy, URL, percent-encoding, coroutine, reactor, epoll -->
+<!-- desc: A stack de rede completa do Glide — endereçamento IPv4/IPv6 e parsing de SocketAddr, resolução de DNS, cliente e servidor TCP, UDP com multicast IPv4, raw sockets e ICMP ping/traceroute, TLS 1.2/1.3 em Glide puro, cliente WebSocket, um cliente HTTP/1.1 completo (cookies, forms, multipart, JWT, gzip, proxies), um servidor HTTP/1.1 com roteamento por método, extractors tipados, cadeias de middleware, CORS, arquivos estáticos, SSE e um reverse proxy, além de um cliente HTTP/2 e codificação percent-encoding de URL. -->
+<!-- keywords: rede, sockets, TCP, UDP, multicast, raw socket, ICMP, ping, traceroute, DNS, getaddrinfo, endereço IP, IPv4, IPv6, SocketAddr, CIDR, TLS, HTTPS, WebSocket, ws, wss, HTTP, HTTP/1.1, HTTP/2, HPACK, QUIC, cliente, servidor, router, route, middleware, handler, extractor, FromRequest, Json, Path, Bearer, cookies, form, urlencoded, multipart, JWT, gzip, CORS, SSE, server-sent events, arquivos estáticos, reverse proxy, proxy, chunked, URL, percent-encoding, coroutine, reactor, epoll -->
 # Rede, HTTP & URL
 
-O Glide entrega uma stack de rede completa como stdlib em espaço de usuário: primitivas de socket, todos os transportes comuns (TCP, UDP, multicast, raw, TLS, WebSocket), três gerações de cliente HTTP (1.1, 2, 3), um servidor HTTP/1.1 roteado e o codec de URL que os cola. Tudo é escrito em Glide sobre uma única superfície fina de syscalls de runtime (`gnet_*` em `netcore.c`); não há código C de protocolo escondido acima da camada de socket.
+O Glide entrega uma stack de rede completa como stdlib em espaço de usuário: primitivas de socket, todos os transportes comuns (TCP, UDP, multicast, raw, TLS, WebSocket), duas gerações de cliente HTTP (1.1, 2), um servidor HTTP/1.1 roteado e o codec de URL que os cola. Tudo é escrito em Glide sobre uma única superfície fina de syscalls de runtime (`gnet_*` em `netcore.c`); não há código C de protocolo escondido acima da camada de socket. O próprio TLS também é Glide puro — a camada de registro, o handshake e a verificação X.509 são todos em Glide sobre as primitivas de `stdlib::crypto`, então não há OpenSSL para linkar e todo build permanece totalmente estático.
 
 A I/O segue o modelo coro-blocking. Uma chamada como `accept`, `read` ou `connect` bloqueia a *coroutine chamadora*, não a thread do SO. No Linux o file descriptor é registrado no reactor epoll e a coroutine fica parqueada até o kernel sinalizar prontidão, então a thread worker fica livre para rodar outras coroutines no meio-tempo — um único processo pode segurar dezenas de milhares de conexões vivas. No Windows e no macOS a mesma superfície cai para I/O síncrona bloqueante: seu código é idêntico e portável, mas essas plataformas prendem um worker por chamada em voo até os backends assíncronos (IOCP / kqueue) chegarem. Você escreve código em linha reta; o scheduler faz a multiplexação.
 
-Erros são valores. Quase toda chamada falível retorna `!T` (um Result), inspecionado através de `.ok` mais `.val` no sucesso ou `.err` (uma `string`) na falha — sem exceções, sem panics no caminho feliz-ou-triste. Cheque explicitamente com `if !r.ok { ... }`, ou propague com o operador `?` dentro de uma função que ela mesma retorna `!T`. Construtores que não podem falhar (`IpAddr::v4`, `HttpResponse::ok`) retornam o valor diretamente; tudo que toca a rede ou faz parsing de entrada não confiável retorna `!T`.
+Erros são valores. Quase toda chamada falível retorna `!T` (um Result), inspecionado através de `.is_ok()` mais `.unwrap()` no sucesso ou `.unwrap_err()` (uma `string`) na falha — sem exceções, sem panics no caminho feliz-ou-triste. Cheque explicitamente com `if r.is_err() { ... }`, ou propague com o operador `?` dentro de uma função que ela mesma retorna `!T`. Construtores que não podem falhar (`IpAddr::v4`, `HttpResponse::ok`) retornam o valor diretamente; tudo que toca a rede ou faz parsing de entrada não confiável retorna `!T`.
 
 ## Import
 
@@ -24,7 +24,7 @@ import stdlib::net::udp::*;         // UdpSocket, UdpRecv
 import stdlib::net::multicast::*;   // join/leave de multicast IPv4
 import stdlib::net::raw::*;         // RawSocket (SOCK_RAW)
 import stdlib::net::icmp::*;        // ping, traceroute
-import stdlib::net::tls::*;         // TlsConfig, TlsStream (OpenSSL)
+import stdlib::net::tls::*;         // TlsConfig, TlsStream (TLS 1.2/1.3 em Glide puro)
 import stdlib::net::ws::*;          // WebSocket, WsMessage
 
 // Cliente HTTP
@@ -35,7 +35,6 @@ import stdlib::http::multipart::*;  // Multipart (multipart/form-data)
 import stdlib::http::jwt::*;        // JwtClaims, sign/verify
 import stdlib::http::h2::*;         // framing HTTP/2 + cliente GET
 import stdlib::http::hpack::*;      // compressão de header HPACK
-import stdlib::http::h3::*;         // HTTP/3 sobre QUIC
 
 // Servidor HTTP
 import stdlib::http::*;             // HttpRequest, HttpResponse, http_listen
@@ -68,16 +67,15 @@ import stdlib::url::*;              // url_encode, url_decode
 | `stdlib::net::multicast` | Multicast IPv4: join/leave de um grupo e ajuste do comportamento de envio multicast num socket UDP. |
 | `stdlib::net::raw` | `RawSocket` (SOCK_RAW) para payloads de camada IP. Precisa de root / CAP_NET_RAW / Administrador. |
 | `stdlib::net::icmp` | `ping` e `traceroute`, construídos em Glide puro sobre um raw socket. |
-| `stdlib::net::tls` | Cliente e servidor TLS 1.2 / 1.3 (`TlsConfig`, `TlsStream`) apoiados em OpenSSL; linka `-lssl -lcrypto`. |
+| `stdlib::net::tls` | Cliente e servidor TLS 1.2 / 1.3 (`TlsConfig`, `TlsStream`) — uma implementação em Glide puro sobre `stdlib::crypto`. Sem OpenSSL, não linka nenhum C de terceiros. |
 | `stdlib::net::ws` | Cliente WebSocket (RFC 6455) sobre `ws://` (TCP) ou `wss://` (TLS): `WebSocket`, `WsMessage`. |
-| `stdlib::http::client` | O cliente HTTP/1.1+2+3: `HttpClient`, `HttpResponse` e os helpers one-shot `http_get` / `http_post_*`. |
+| `stdlib::http::client` | O cliente HTTP/1.1+2: `HttpClient`, `HttpResponse` e os helpers one-shot `http_get` / `http_post_*`. Transfer-encoding chunked, `HTTP(S)_PROXY`/`NO_PROXY`. |
 | `stdlib::http::cookies` | `CookieJar` para o cliente — faz parsing de `Set-Cookie`, reenvia `Cookie:`. |
 | `stdlib::http::form` | `FormData` — builder + parser de corpo `application/x-www-form-urlencoded`. |
 | `stdlib::http::multipart` | `Multipart` — builder `multipart/form-data` para upload de arquivos. |
 | `stdlib::http::jwt` | JWT (`JwtClaims`) sign + verify sobre HMAC. |
 | `stdlib::http::h2` | Framing HTTP/2 (RFC 7540) + o transporte cliente só-GET (habilite com `c.http2 = true`). |
 | `stdlib::http::hpack` | Compressão de header HPACK (RFC 7541) usada pelo transporte HTTP/2. |
-| `stdlib::http::h3` | Cliente e servidor HTTP/3 sobre QUIC (libngtcp2 / libnghttp3); habilite com `c.http3 = true`. |
 | `stdlib::http` | O núcleo do servidor HTTP/1.1: `HttpRequest`, `HttpResponse`, o trait de streaming `ChunkSource` e `http_listen` / `https_listen` / `http_listen_workers`. |
 | `stdlib::http::router` | Router ciente de método (`Router`, `Route`, `Chain`) com segmentos `:param` e `*wildcard` e cadeias de middleware. |
 | `stdlib::http::route` | `@route(METHOD, "/path")` + attrs açucarados `@get`/`@post`/... e a macro de auto-registro `routes!(r)`. |
@@ -96,7 +94,7 @@ Uma única struct etiquetada guarda um endereço IPv4 ou IPv6. Não há rotativi
 de heap além do único `malloc` por endereço: v4 empacota num campo de 32 bits,
 v6 em duas metades de 64 bits. `SocketAddr` junta um `IpAddr` com uma porta.
 O parsing é falível e retorna `!T` (um `Result`); leia o resultado através de
-`.ok` / `.val` / `.err`.
+`.is_ok()` / `.unwrap()` / `.unwrap_err()`.
 
 ### `IpAddr`
 
@@ -170,13 +168,13 @@ a.eq(b);                              // => true
 
 ```glide
 let r: !*IpAddr = IpAddr::parse("192.168.0.1");
-if !r.ok {
-    println!("parse falhou:", r.err);
+if r.is_err() {
+    println!("parse falhou:", r.unwrap_err());
 } else {
-    r.val.is_private();               // => true
+    r.unwrap().is_private();               // => true
 }
 
-IpAddr::parse("not.an.ip").ok;        // => false
+IpAddr::parse("not.an.ip").is_ok();        // => false
 ```
 
 ### `SocketAddr`
@@ -204,15 +202,15 @@ Faça o round-trip de um endereço de socket textual, tratando o erro explicitam
 
 ```glide
 let r: !*SocketAddr = SocketAddr::parse("127.0.0.1:8080");
-if !r.ok {
-    println!("endereço inválido:", r.err);
+if r.is_err() {
+    println!("endereço inválido:", r.unwrap_err());
     return;
 }
-let sa: *SocketAddr = r.val;
+let sa: *SocketAddr = r.unwrap();
 defer sa.free();
 println!(sa.port);                    // => 8080
 
-SocketAddr::parse("[::1]:443").ok;    // => true
+SocketAddr::parse("[::1]:443").is_ok();    // => true
 ```
 ## Resolução DNS — `resolve`
 
@@ -233,13 +231,13 @@ bloqueante. Cargas dominadas por resolução devem se espalhar entre coros via
 
 ### Modelo de erro
 
-Todo ponto de entrada retorna `!*Vector<*IpAddr>` (um `Result`). Inspecione `.ok`
-antes de ler `.val`; em caso de falha `.err` guarda a mensagem:
+Todo ponto de entrada retorna `!*Vector<*IpAddr>` (um `Result`). Inspecione `.is_ok()`
+antes de ler `.unwrap()`; em caso de falha `.unwrap_err()` guarda a mensagem:
 
 ```glide
 let r: !*Vector<*IpAddr> = resolve("does-not-exist.invalid");
-if !r.ok {
-    println!(r.err);                 // => dns: resolve failed for does-not-exist.invalid
+if r.is_err() {
+    println!(r.unwrap_err());                 // => dns: resolve failed for does-not-exist.invalid
     return;
 }
 ```
@@ -262,9 +260,9 @@ na ordem em que o resolver os retornou. Endereços v4 e v6 são misturados em um
 import stdlib::net::dns::*;
 
 let r: !*Vector<*IpAddr> = resolve("example.com");
-if r.ok {
-    for let i: i32 = 0; i < r.val.len(); i++ {
-        println!(r.val.get(i).to_string());   // => 93.184.216.34, etc.
+if r.is_ok() {
+    for let i: i32 = 0; i < r.unwrap().len(); i++ {
+        println!(r.unwrap().get(i).to_string());   // => 93.184.216.34, etc.
     }
 }
 ```
@@ -290,8 +288,8 @@ somente endereços onde `is_v4()` é verdadeiro.
 
 ```glide
 let r: !*Vector<*IpAddr> = resolve_v4("example.com");
-if r.ok && r.val.len() > 0 {
-    println!("first v4:", r.val.get(0).to_string());   // => first v4: 93.184.216.34
+if r.is_ok() && r.unwrap().len() > 0 {
+    println!("first v4:", r.unwrap().get(0).to_string());   // => first v4: 93.184.216.34
 }
 ```
 
@@ -305,14 +303,14 @@ Igual a `resolve`, mas mantém apenas registros v6 (AAAA).
 
 ```glide
 let r: !*Vector<*IpAddr> = resolve_v6("ipv6.google.com");
-if r.ok && r.val.len() > 0 {
-    println!("first v6:", r.val.get(0).to_string());   // => first v6: 2607:f8b0:4005:80b::200e
+if r.is_ok() && r.unwrap().len() > 0 {
+    println!("first v6:", r.unwrap().get(0).to_string());   // => first v6: 2607:f8b0:4005:80b::200e
 }
 ```
 
 Note que `resolve_v4` e `resolve_v6` ambos chamam `resolve` internamente e
 filtram o resultado, então uma falha do resolver aparece de forma idêntica através
-de `.err`, e um vetor vazio significa que o host não anunciou registros daquela
+de `.unwrap_err()`, e um vetor vazio significa que o host não anunciou registros daquela
 família.
 ## TCP — cliente e servidor
 
@@ -351,15 +349,15 @@ Conecta a um endereço já resolvido. Retorna `err` se o socket não puder ser c
 ou o handshake falhar.
 
 ```glide
-let dst: *SocketAddr = SocketAddr::parse("93.184.216.34:80").val;
+let dst: *SocketAddr = SocketAddr::parse("93.184.216.34:80").unwrap();
 let r: !*TcpStream = TcpStream::connect(dst);
-if !r.ok { println!(r.err); return 1; }
-let s: *TcpStream = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }
+let s: *TcpStream = r.unwrap();
 defer s.close();
 
 s.write_all("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n");
 let body: !string = s.read_to_end();
-if body.ok { println!(body.val.len()); }   // => contagem de bytes da resposta
+if body.is_ok() { println!(body.unwrap().len()); }   // => contagem de bytes da resposta
 ```
 
 #### `TcpStream::connect_host(host: string, port: i32) -> !*TcpStream`
@@ -370,8 +368,8 @@ todos os candidatos falharem.
 
 ```glide
 let r: !*TcpStream = TcpStream::connect_host("example.com", 80);
-if !r.ok { println!(r.err); return 1; }
-let s: *TcpStream = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }
+let s: *TcpStream = r.unwrap();
 defer s.close();
 s.write_all("GET / HTTP/1.0\r\n\r\n");
 ```
@@ -384,7 +382,7 @@ cada byte seja entregue.
 
 ```glide
 let w: !i32 = s.write("PING\r\n");
-if w.ok { println!(w.val); }   // => bytes escritos nesta chamada
+if w.is_ok() { println!(w.unwrap()); }   // => bytes escritos nesta chamada
 ```
 
 #### `stream.write_all(data: string) -> !i32`
@@ -394,7 +392,7 @@ Retorna o total escrito.
 
 ```glide
 let r: !i32 = s.write_all("HELLO server\r\n");
-if !r.ok { println!(r.err); }
+if r.is_err() { println!(r.unwrap_err()); }
 ```
 
 #### `stream.read(max: i32) -> !*ByteBuffer`
@@ -407,8 +405,8 @@ de socket.
 import stdlib::bytes::*;
 
 let r: !*ByteBuffer = s.read(4096);
-if !r.ok { println!(r.err); return 1; }
-let buf: *ByteBuffer = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }
+let buf: *ByteBuffer = r.unwrap();
 defer buf.free();
 
 if buf.len() == 0 {
@@ -426,7 +424,7 @@ estilo HTTP/1.0 de "ler a resposta inteira".
 ```glide
 s.write_all("GET / HTTP/1.0\r\n\r\n");
 let r: !string = s.read_to_end();
-if r.ok { println!(r.val); }   // corpo completo da resposta
+if r.is_ok() { println!(r.unwrap()); }   // corpo completo da resposta
 ```
 
 #### `stream.set_timeout_ms(ms: i32)`
@@ -454,10 +452,44 @@ disponíveis:
 ```glide
 let buf: *u8 = malloc(1024) as *u8;
 let r: !i32 = s.read_bytes(buf, 1024);
-if r.ok && r.val > 0 {
-    s.write_bytes(buf, r.val);   // ecoa os bytes de volta
+if r.is_ok() && r.unwrap() > 0 {
+    s.write_bytes(buf, r.unwrap());   // ecoa os bytes de volta
 }
 free(buf as *void);
+```
+
+### Informações de conexão & tuning
+
+Qualquer `TcpStream` — cliente ou aceito — expõe seus endpoints e os ajustes de
+socket mais comuns. Os métodos de endereço retornam `!*SocketAddr` (`peer_ip`
+retorna `!*IpAddr`); os setters de tuning retornam `!i32`. Isso chegou na 0.6.1.
+
+- `stream.peer_addr(self) -> !*SocketAddr` — o endereço do peer conectado. Num stream do lado servidor é o cliente que discou; num stream cliente é o servidor que você alcançou.
+- `stream.local_addr(self) -> !*SocketAddr` — o endereço local deste stream, resolvendo a porta efêmera que o kernel escolheu para um `connect` de saída.
+- `stream.peer_ip(self) -> !*IpAddr` — só o IP do peer, descartando a porta — um atalho para logging / allow-listing.
+- `stream.set_nodelay(self, on: bool) -> !i32` — `TCP_NODELAY`; desabilita o Nagle para que escritas pequenas saiam sem esperar por coalescência.
+- `stream.set_keepalive(self, on: bool) -> !i32` — `SO_KEEPALIVE`; sonda uma conexão ociosa para que um peer morto apareça como erro em vez de um socket travado.
+- `stream.set_recv_buf(self, bytes: i32) -> !i32` / `stream.set_send_buf(self, bytes: i32) -> !i32` — dicas de tamanho `SO_RCVBUF` / `SO_SNDBUF` (o kernel pode arredondar).
+- `stream.shutdown(self, how: i32) -> !i32` — half-close com `SHUT_RD` / `SHUT_WR` / `SHUT_RDWR` (de `stdlib::net::sys`). `shutdown(SHUT_WR)` sinaliza EOF ao peer enquanto ainda permite drenar a resposta — diferente de `close`, o fd continua aberto.
+- `stream.read_exact(self, buf: *u8, n: i32) -> !i32` — lê exatamente `n` bytes, iterando até completar; dá erro num fechamento precoce. Use para framing de tamanho fixo onde uma leitura curta é um erro de protocolo.
+
+```glide
+import stdlib::net::tcp::*;
+import stdlib::net::ip::*;
+import stdlib::net::sys::*;   // SHUT_WR
+
+fn greet(conn: *TcpStream) -> !i32 {
+    let who: *SocketAddr = conn.peer_addr()?;
+    println!("conexão de ${who.to_string()}");   // => 203.0.113.7:54233
+    conn.set_nodelay(true)?;               // latência sobre throughput
+
+    let hdr: *u8 = malloc(4) as *u8;
+    conn.read_exact(hdr, 4)?;              // bloqueia até chegarem os 4 bytes do header
+    free(hdr as *void);
+
+    conn.shutdown(SHUT_WR)?;               // sinaliza EOF, continua lendo a resposta
+    return ok(0);
+}
 ```
 
 ### `TcpListener` — loop de accept do servidor
@@ -475,8 +507,8 @@ Faz bind e escuta na `port` em todas as interfaces. O `Result` retornado é `err
 
 ```glide
 let r: !*TcpListener = TcpListener::bind(8080);
-if !r.ok { println!("bind failed:", r.err); return 1; }
-let l: *TcpListener = r.val;
+if r.is_err() { println!("bind failed:", r.unwrap_err()); return 1; }
+let l: *TcpListener = r.unwrap();
 defer l.close();
 println!("listening on :8080");
 ```
@@ -490,21 +522,21 @@ accepts entre eles. No Windows isso degrada para o comportamento de bind comum
 
 ```glide
 let r: !*TcpListener = TcpListener::bind_reuseport(8080);
-if !r.ok { println!("bind failed:", r.err); return 1; }
-let l: *TcpListener = r.val;
+if r.is_err() { println!("bind failed:", r.unwrap_err()); return 1; }
+let l: *TcpListener = r.unwrap();
 defer l.close();
 ```
 
 #### `listener.accept(self) -> !*TcpStream`
 
 Bloqueia até um cliente conectar, retornando um `TcpStream`. O resultado tem `err` em
-caso de erro — verifique `.ok` primeiro.
+caso de erro — verifique `.is_ok()` primeiro.
 
 ```glide
 while true {
     let r: !*TcpStream = l.accept();
-    if !r.ok { continue; }
-    spawn handle(r.val);          // um coro por conexão
+    if r.is_err() { continue; }
+    spawn handle(r.unwrap());          // um coro por conexão
 }
 ```
 
@@ -548,11 +580,11 @@ fn handle(c: *TcpStream) {
     defer c.close();
     while true {
         let r: !*ByteBuffer = c.read(4096);
-        if !r.ok || r.val.len() == 0 { 
-            if r.ok { r.val.free(); }
+        if r.is_err() || r.unwrap().len() == 0 { 
+            if r.is_ok() { r.unwrap().free(); }
             return; 
         }
-        let buf: *ByteBuffer = r.val;
+        let buf: *ByteBuffer = r.unwrap();
         c.write_buf(buf);    // ecoa os bytes direto de volta
         buf.free();
     }
@@ -560,15 +592,15 @@ fn handle(c: *TcpStream) {
 
 fn main() -> i32 {
     let r: !*TcpListener = TcpListener::bind(9000);
-    if !r.ok { println!("bind failed:", r.err); return 1; }
-    let l: *TcpListener = r.val;
+    if r.is_err() { println!("bind failed:", r.unwrap_err()); return 1; }
+    let l: *TcpListener = r.unwrap();
     defer l.close();
     
     println!("echo server on :9000");
     while true {
         let ac: !*TcpStream = l.accept();
-        if !ac.ok { continue; }
-        spawn handle(ac.val);
+        if ac.is_err() { continue; }
+        spawn handle(ac.unwrap());
     }
     return 0;
 }
@@ -580,8 +612,8 @@ handshake: todo `send_to` carrega seu destino e todo `recv_from`
 informa o remetente. A E/S de datagramas é bloqueante na v1. O socket assenta sobre a
 fundação `net::sys`, então um `UdpSocket` é apenas um descritor de arquivo encapsulado.
 
-Quase toda chamada retorna um `!T` (Result); exponha-o via `.ok` / `.err` /
-`.val`, ou faça curto-circuito com `?`.
+Quase toda chamada retorna um `!T` (Result); exponha-o via `.is_ok()` / `.unwrap_err()` /
+`.unwrap()`, ou faça curto-circuito com `?`.
 
 ### `UdpSocket`
 
@@ -608,8 +640,8 @@ let any: *IpAddr = IpAddr::unspec_v4();
 let addr: *SocketAddr = SocketAddr::new(any, 5353);
 
 let r: !*UdpSocket = UdpSocket::bind(addr);
-if !r.ok { println!(r.err); return 1; }   // => texto da falha de bind
-let sock: *UdpSocket = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }   // => texto da falha de bind
+let sock: *UdpSocket = r.unwrap();
 defer sock.close();
 ```
 
@@ -618,7 +650,7 @@ defer sock.close();
 Conveniência: liga em `0.0.0.0:port` (todas as interfaces v4).
 
 ```glide
-let sock: *UdpSocket = UdpSocket::bind_port(5000).val;
+let sock: *UdpSocket = UdpSocket::bind_port(5000).unwrap();
 defer sock.close();
 ```
 
@@ -631,8 +663,8 @@ seguro sobre Ethernet.
 ```glide
 let dst: *SocketAddr = SocketAddr::new(IpAddr::v4(127, 0, 0, 1), 5000);
 let s: !i32 = sock.send_to("ping", dst);
-if !s.ok { println!(s.err); return 1; }
-println!(s.val);   // => 4
+if s.is_err() { println!(s.unwrap_err()); return 1; }
+println!(s.unwrap());   // => 4
 ```
 
 #### `UdpSocket::recv_from(self, max: i32) -> !*UdpRecv`
@@ -643,8 +675,8 @@ o `SocketAddr` do remetente.
 
 ```glide
 let r: !*UdpRecv = sock.recv_from(1500);
-if !r.ok { println!(r.err); return 1; }
-let pkt: *UdpRecv = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }
+let pkt: *UdpRecv = r.unwrap();
 println!(pkt.data);              // => os bytes recebidos
 println!(pkt.from.port);         // => porta de origem do remetente
 ```
@@ -654,7 +686,7 @@ println!(pkt.from.port);         // => porta de origem do remetente
 Fecha o descritor e libera a struct. Combine com `defer`.
 
 ```glide
-let sock: *UdpSocket = UdpSocket::bind_port(5000).val;
+let sock: *UdpSocket = UdpSocket::bind_port(5000).unwrap();
 defer sock.close();
 ```
 
@@ -666,13 +698,13 @@ import stdlib::net::udp::*;
 import stdlib::net::ip::*;
 
 let r: !*UdpSocket = UdpSocket::bind(SocketAddr::new(IpAddr::unspec_v4(), 9000));
-if !r.ok { println!(r.err); return 1; }
-let sock: *UdpSocket = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }
+let sock: *UdpSocket = r.unwrap();
 defer sock.close();
 
 let got: !*UdpRecv = sock.recv_from(1500);
-if !got.ok { println!(got.err); return 1; }
-let pkt: *UdpRecv = got.val;
+if got.is_err() { println!(got.unwrap_err()); return 1; }
+let pkt: *UdpRecv = got.unwrap();
 println!(pkt.data);                       // => "hello"
 
 sock.send_to(pkt.data, pkt.from);         // ecoa de volta ao endereço de origem
@@ -712,15 +744,15 @@ import stdlib::net::udp::*;
 import stdlib::net::multicast::*;
 import stdlib::net::ip::*;
 
-let sock: *UdpSocket = UdpSocket::bind_port(5353).val;
+let sock: *UdpSocket = UdpSocket::bind_port(5353).unwrap();
 defer sock.close();
 
 let group: *IpAddr = IpAddr::v4(239, 1, 2, 3);
 let j: !i32 = mc_join_v4(sock.fd, group, IpAddr::unspec_v4());
-if !j.ok { println!(j.err); return 1; }
+if j.is_err() { println!(j.unwrap_err()); return 1; }
 
 let r: !*UdpRecv = sock.recv_from(1500);   // agora recebe o tráfego do grupo
-if r.ok { println!(r.val.data); }
+if r.is_ok() { println!(r.unwrap().data); }
 ```
 
 #### `mc_leave_v4(fd: i64, group: *IpAddr, iface: *IpAddr) -> !i32`
@@ -729,7 +761,7 @@ Sai de um grupo multicast IPv4 ao qual já se aderiu.
 
 ```glide
 let l: !i32 = mc_leave_v4(sock.fd, group, IpAddr::unspec_v4());
-if !l.ok { println!(l.err); }
+if l.is_err() { println!(l.unwrap_err()); }
 ```
 
 #### `mc_set_ttl(fd: i64, ttl: i32) -> !i32`
@@ -758,7 +790,7 @@ import stdlib::net::udp::*;
 import stdlib::net::multicast::*;
 import stdlib::net::ip::*;
 
-let sock: *UdpSocket = UdpSocket::bind_port(0).val;
+let sock: *UdpSocket = UdpSocket::bind_port(0).unwrap();
 defer sock.close();
 
 let group: *IpAddr = IpAddr::v4(239, 1, 2, 3);
@@ -767,27 +799,41 @@ mc_set_ttl(sock.fd, 2);
 
 let dst: *SocketAddr = SocketAddr::new(group, 5353);
 let s: !i32 = sock.send_to("announce", dst);
-if !s.ok { println!(s.err); return 1; }
-println!(s.val);   // => 8
+if s.is_err() { println!(s.unwrap_err()); return 1; }
+println!(s.unwrap());   // => 8
 ```
 ## TLS — `TlsStream`
 
-TLS 1.2 / 1.3, cliente e servidor, apoiado em OpenSSL. A linha de link precisa de `libssl` + `libcrypto` — o Glide adiciona `-lssl -lcrypto` incondicionalmente, então um OpenSSL ausente aparece como o erro de link `cannot find -lssl` de praxe.
+TLS 1.2 / 1.3, cliente e servidor, em **Glide puro**. Não há **nenhum OpenSSL**
+nem C de terceiros na linha de link — a camada de registro, o handshake e a
+verificação X.509 são todos em Glide, sobre as primitivas em Glide puro de
+`stdlib::crypto` (troca de chaves X25519 / secp256r1, AEADs AES-GCM +
+ChaCha20-Poly1305, assinaturas ECDSA e RSA). Todo build permanece totalmente
+estático; não há `libssl` / `libcrypto` para instalar em nenhuma plataforma.
 
-- Windows: `mingw-w64-ucrt-x86_64-openssl` (toolchain UCRT64).
-- Linux / macOS: `libssl-dev` / `openssl@3`.
+> [!note]
+> Releases anteriores linkavam OpenSSL e deixavam você escolher um backend com
+> `GLIDE_TLS_BACKEND`. Isso acabou na 0.9.0 — a stack em Glide puro é o único
+> backend, e a variável de ambiente não faz mais nada.
 
-O SNI é definido automaticamente a partir do nome de host passado para `connect`, e o bundle de CA do sistema dirige a verificação. No Windows a cadeia de CA é ponteada a partir dos stores de sistema `ROOT` + `CA` via Crypt32, já que o build OpenSSL do mingw vem com um `OPENSSLDIR` vazio. Definir `verify=false` desabilita a validação de certificado — nunca faça isso em produção.
+O cliente tenta TLS 1.3 primeiro e cai para 1.2 em servidores só-1.2. O SNI é
+definido automaticamente a partir do nome de host passado para `connect`, e o
+trust store do SO dirige a verificação da cadeia com correspondência de hostname
+RFC 6125. Definir `verify=false` desabilita a validação de certificado — nunca
+faça isso em produção. Ainda não implementado: certificados de cliente (mTLS),
+retomada de sessão / tickets / 0-RTT, e checagem de revogação OCSP/CRL; o legado
+TLS 1.0/1.1, suítes CBC e troca de chaves RSA-estático/DH foram deliberadamente
+descartados.
 
 ```glide
 import stdlib::net::tls::*;
 
 let cfg: *TlsConfig = TlsConfig::client();
 let r: !*TlsStream = TlsStream::connect("example.com", 443, cfg);
-if !r.ok { println!(r.err); return 1; }
-let s: *TlsStream = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }
+let s: *TlsStream = r.unwrap();
 s.write_all("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n");
-let body: string = s.read_to_end().val;
+let body: string = s.read_to_end().unwrap();
 println!(body.len(), "bytes");   // => 1256 bytes
 s.close();
 ```
@@ -823,16 +869,19 @@ Config insegura contra um servidor de dev autoassinado:
 let cfg: *TlsConfig = TlsConfig::client_insecure();   // NÃO use em prod
 defer cfg.free();
 let r: !*TlsStream = TlsStream::connect("localhost", 8443, cfg);
-if r.ok { defer r.val.close(); /* fala com o servidor autoassinado */ }
+if r.is_ok() { defer r.unwrap().close(); /* fala com o servidor autoassinado */ }
 ```
 
 ### `TlsStream`
 
-Um stream TLS conectado. O único campo é o handle opaco do OpenSSL:
+Um stream TLS conectado. Seus campos guardam o estado da conexão do backend em
+Glide puro — você nunca os toca diretamente, apenas os métodos abaixo:
 
 ```glide
 pub struct TlsStream {
-    pub handle: *void,
+    pub backend: i32,          // 1 = TLS 1.3, 2 = TLS 1.2
+    pub gconn:   *TlsConn,     // estado da conexão TLS 1.3 (backend 1)
+    pub gconn12: *Tls12Conn,   // estado da conexão TLS 1.2 (backend 2)
 }
 ```
 
@@ -841,7 +890,7 @@ pub struct TlsStream {
 **Construtores**
 
 - `TlsStream::connect(host: string, port: i32, cfg: *TlsConfig) -> !*TlsStream` — resolve `host` via DNS, abre o TCP, roda o handshake. O hostname alimenta o SNI e a verificação de cert.
-- `TlsStream::attach(tcp: *TcpStream, hostname: string, cfg: *TlsConfig) -> !*TlsStream` — roda o handshake TLS sobre um `TcpStream` já conectado (upgrade estilo STARTTLS). Em caso de sucesso o stream retornado é dono do fd; **não** chame `tcp.close()` depois — o wrapper `TcpStream` é liberado para você.
+- `TlsStream::attach(tcp: *TcpStream, hostname: string, cfg: *TlsConfig) -> !*TlsStream` — roda o handshake TLS sobre um `TcpStream` já conectado (upgrade estilo STARTTLS). Negocia **apenas TLS 1.3** (não consegue reconectar para tentar uma versão menor num socket em uso), o que todo host STARTTLS moderno fala. Em caso de sucesso o stream retornado é dono do fd; **não** chame `tcp.close()` depois — o wrapper `TcpStream` é liberado para você.
 
 **I/O**
 
@@ -870,8 +919,8 @@ let cfg: *TlsConfig = TlsConfig::client();
 cfg.alpn = "h2,http/1.1";
 let r: !*TlsStream = TlsStream::connect("cloudflare.com", 443, cfg);
 cfg.free();
-if !r.ok { eprintln(r.err); return 1; }
-let s: *TlsStream = r.val;
+if r.is_err() { eprintln(r.unwrap_err()); return 1; }
+let s: *TlsStream = r.unwrap();
 defer s.close();
 
 println!("alpn:", s.alpn());        // => alpn: h2
@@ -884,15 +933,15 @@ Upgrade STARTTLS — conecta em texto puro, negocia, depois promove a mesma cone
 ```glide
 import stdlib::net::tcp::*;
 
-let tcp: *TcpStream = TcpStream::connect_host("smtp.example.com", 587).val;
+let tcp: *TcpStream = TcpStream::connect_host("smtp.example.com", 587).unwrap();
 tcp.write_all("EHLO me\r\nSTARTTLS\r\n");
 // ... lê a resposta "220 Go ahead" no tcp ...
 
 let cfg: *TlsConfig = TlsConfig::client();
 let r: !*TlsStream = TlsStream::attach(tcp, "smtp.example.com", cfg);
 cfg.free();
-if !r.ok { eprintln(r.err); return 1; }   // tcp é consumido; não o feche
-let s: *TlsStream = r.val;
+if r.is_err() { eprintln(r.unwrap_err()); return 1; }   // tcp é consumido; não o feche
+let s: *TlsStream = r.unwrap();
 defer s.close();
 s.write_all("EHLO me\r\n");   // agora sobre TLS
 ```
@@ -900,22 +949,22 @@ s.write_all("EHLO me\r\n");   // agora sobre TLS
 Enquadramento binário-seguro sobre os métodos `Stream`:
 
 ```glide
-let s: *TlsStream = TlsStream::connect("example.com", 443, TlsConfig::client()).val;
+let s: *TlsStream = TlsStream::connect("example.com", 443, TlsConfig::client()).unwrap();
 defer s.close();
 
 let frame: *u8 = malloc(9) as *u8;   // payload de 9 bytes que pode conter NULs
 // ... preenche o frame ...
 let w: !i32 = s.write_bytes(frame, 9);
-if !w.ok { eprintln(w.err); }
+if w.is_err() { eprintln(w.unwrap_err()); }
 
 let buf: *u8 = malloc(4096) as *u8;
 let rd: !i32 = s.read_bytes(buf, 4096);
-if rd.ok { println!("read", rd.val, "bytes"); }
+if rd.is_ok() { println!("read", rd.unwrap(), "bytes"); }
 ```
 
 ### `TlsListener`
 
-Listener do lado servidor: mantém o `SSL_CTX` (cert + chave) mais o socket TCP de escuta. `accept` bloqueia até o próximo cliente e retorna um `TlsStream` assim que o handshake tem sucesso.
+Listener do lado servidor: mantém a cadeia de certificados + chave privada carregada mais o socket TCP de escuta. `accept` bloqueia até o próximo cliente e retorna um `TlsStream` assim que o handshake tem sucesso.
 
 **Construtores**
 
@@ -936,14 +985,14 @@ Um loop de servidor mínimo estilo HTTPS:
 
 ```glide
 let r: !*TlsListener = TlsListener::bind(8443, "fullchain.pem", "privkey.pem");
-if !r.ok { eprintln(r.err); return 1; }
-let l: *TlsListener = r.val;
+if r.is_err() { eprintln(r.unwrap_err()); return 1; }
+let l: *TlsListener = r.unwrap();
 defer l.close();
 
 while true {
     let a: !*TlsStream = l.accept();
-    if !a.ok { continue; }            // pula handshakes que falharam
-    let s: *TlsStream = a.val;
+    if a.is_err() { continue; }            // pula handshakes que falharam
+    let s: *TlsStream = a.unwrap();
     s.write_all("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
     s.close();
 }
@@ -954,14 +1003,14 @@ Anuncie HTTP/2 via ALPN e ramifique conforme o protocolo negociado:
 ```glide
 let r: !*TlsListener =
     TlsListener::bind_alpn(443, "cert.pem", "key.pem", "h2,http/1.1");
-if !r.ok { eprintln(r.err); return 1; }
-let l: *TlsListener = r.val;
+if r.is_err() { eprintln(r.unwrap_err()); return 1; }
+let l: *TlsListener = r.unwrap();
 defer l.close();
 
 while true {
     let a: !*TlsStream = l.accept();
-    if !a.ok { continue; }
-    let s: *TlsStream = a.val;
+    if a.is_err() { continue; }
+    let s: *TlsStream = a.unwrap();
     if s.alpn().eq("h2") {
         // fala HTTP/2
     } else {
@@ -974,16 +1023,16 @@ while true {
 Descarregue o handshake para um worker para que um cliente travado não estacione o loop de accept:
 
 ```glide
-let l: *TlsListener = TlsListener::bind(443, "cert.pem", "key.pem").val;
+let l: *TlsListener = TlsListener::bind(443, "cert.pem", "key.pem").unwrap();
 defer l.close();
 
 loop {
     let fd: !i64 = l.accept_raw();
-    if !fd.ok { continue; }
+    if fd.is_err() { continue; }
     spawn_thread || {
-        let a: !*TlsStream = l.attach(fd.val);   // handshake fora do loop de accept
-        if a.ok {
-            let s: *TlsStream = a.val;
+        let a: !*TlsStream = l.attach(fd.unwrap());   // handshake fora do loop de accept
+        if a.is_ok() {
+            let s: *TlsStream = a.unwrap();
             s.write_all("HTTP/1.1 200 OK\r\n\r\nhi");
             s.close();
         }
@@ -1002,8 +1051,8 @@ Em caso de sucesso o `TlsStream` retornado é dono do socket subjacente; **não*
 ```glide
 // Num servidor SMTP, após o cliente enviar STARTTLS:
 let r: !*TlsStream = tls_attach_server(conn_fd, "cert.pem", "key.pem");
-if !r.ok { eprintln(r.err); return 1; }
-let s: *TlsStream = r.val;
+if r.is_err() { eprintln(r.unwrap_err()); return 1; }
+let s: *TlsStream = r.unwrap();
 defer s.close();
 s.write_all("220 ready\r\n");   // o resto da sessão é criptografado
 ```
@@ -1015,7 +1064,7 @@ um fd com posse em `Socket`, num trait `Stream` binário-seguro e num conjunto
 plano de constantes de família / opção / shutdown. `stdlib::net::sockopt`
 adiciona os toggles comuns de opção sobre qualquer `.fd`; `stdlib::net::raw` abre
 sockets `SOCK_RAW`; e `stdlib::net::icmp` constrói ping / traceroute em Glide puro
-sobre um socket raw. Toda chamada retorna `!T` e expõe erros via `.ok` / `.err`
+sobre um socket raw. Toda chamada retorna `!T` e expõe erros via `.is_ok()` / `.unwrap_err()`
 (sem panics), então um privilégio ausente ou uma opção sem suporte é apenas um
 valor de erro.
 
@@ -1139,7 +1188,7 @@ let so = Socket::open(AF_V4, SOCK_STREAM, 0)?;
 sock_set_reuse_addr(so.fd, true)?;
 sock_set_nodelay(so.fd, true)?;
 let r = sock_set_reuse_port(so.fd, true);
-if !r.ok { println!("no SO_REUSEPORT here:", r.err); }   // fora do Linux: imprime o erro
+if r.is_err() { println!("no SO_REUSEPORT here:", r.unwrap_err()); }   // fora do Linux: imprime o erro
 sock_set_timeout_ms(so.fd, 5000)?;                        // limita leituras bloqueantes a 5s
 ```
 
@@ -1176,11 +1225,11 @@ pub struct RawRecv {
 import stdlib::net::raw::*;
 
 let r: !*RawSocket = RawSocket::open_icmp();
-if !r.ok {
-    println!("need root:", r.err);              // => need root: 1:Operation not permitted
+if r.is_err() {
+    println!("need root:", r.unwrap_err());              // => need root: 1:Operation not permitted
     return 1;
 }
-let sock: *RawSocket = r.val;
+let sock: *RawSocket = r.unwrap();
 sock.set_timeout_ms(2000)?;
 sock.close();
 ```
@@ -1201,8 +1250,8 @@ permitidos.
 import stdlib::net::icmp::*;
 
 let r: !i64 = ping("example.com", 2000);
-if r.ok { println!("rtt:", r.val, "ms"); }      // => rtt: 14 ms
-else     { println!(r.err); }                   // ex.: icmp: timeout
+if r.is_ok() { println!("rtt:", r.unwrap(), "ms"); }      // => rtt: 14 ms
+else     { println!(r.unwrap_err()); }                   // ex.: icmp: timeout
 ```
 
 ```glide
@@ -1227,7 +1276,7 @@ ele não escuta.
 import stdlib::net::ws::*;
 ```
 
-Toda chamada falível retorna `!T`, exposta através de `.ok` / `.val` / `.err`.
+Toda chamada falível retorna `!T`, exposta através de `.is_ok()` / `.unwrap()` / `.unwrap_err()`.
 Frames do cliente são sempre mascarados, conforme RFC 6455 §5.3 — a biblioteca cuida
 do mascaramento para você.
 
@@ -1247,11 +1296,11 @@ do mascaramento para você.
 
 ```glide
 let m: !*WsMessage = ws.recv();
-if m.ok {
-    match m.val.kind {
-        k if k == WsOp::text()   => println!("text:", m.val.text),
-        k if k == WsOp::ping()   => { ws.pong(m.val.text); },     // keep-alive
-        k if k == WsOp::close()  => println!("closed:", m.val.close_code),
+if m.is_ok() {
+    match m.unwrap().kind {
+        k if k == WsOp::text()   => println!("text:", m.unwrap().text),
+        k if k == WsOp::ping()   => { ws.pong(m.unwrap().text); },     // keep-alive
+        k if k == WsOp::close()  => println!("closed:", m.unwrap().close_code),
         _ => {},
     }
 }
@@ -1310,11 +1359,11 @@ corresponde a `base64(sha1(key + magic))`; qualquer divergência retorna um `err
 
 ```glide
 let r: !*WebSocket = WebSocket::connect("wss://echo.example.com/sock");
-if !r.ok { println!(r.err); return 1; }
-let ws: *WebSocket = r.val;
+if r.is_err() { println!(r.unwrap_err()); return 1; }
+let ws: *WebSocket = r.unwrap();
 ws.send_text("hello");
 let m: !*WsMessage = ws.recv();
-if m.ok { println!("got:", m.val.text); }   // => got: hello
+if m.is_ok() { println!("got:", m.unwrap().text); }   // => got: hello
 ws.close(1000, "bye");
 ```
 
@@ -1324,7 +1373,7 @@ Envia um frame de texto UTF-8 (opcode `1`). Sempre mascarado.
 
 ```glide
 let w: !i32 = ws.send_text("{\"type\":\"hello\"}");
-if !w.ok { println!("send failed:", w.err); }
+if w.is_err() { println!("send failed:", w.unwrap_err()); }
 ```
 
 #### `send_binary(self, data) -> !i32`
@@ -1342,8 +1391,8 @@ manter a conexão viva.
 
 ```glide
 let m: !*WsMessage = ws.recv();
-if m.ok && m.val.kind == WsOp::ping() {
-    ws.pong(m.val.text);   // ecoa o payload do ping de volta
+if m.is_ok() && m.unwrap().kind == WsOp::ping() {
+    ws.pong(m.unwrap().text);   // ecoa o payload do ping de volta
 }
 ```
 
@@ -1355,10 +1404,10 @@ preenchido. Payloads mascarados são desmascarados para você.
 
 ```glide
 let m: !*WsMessage = ws.recv();
-if !m.ok { println!("recv error:", m.err); return 1; }
-match m.val.kind {
-    k if k == WsOp::text()  => println!(m.val.text),
-    k if k == WsOp::close() => println!("closed:", m.val.close_code),
+if m.is_err() { println!("recv error:", m.unwrap_err()); return 1; }
+match m.unwrap().kind {
+    k if k == WsOp::text()  => println!(m.unwrap().text),
+    k if k == WsOp::close() => println!("closed:", m.unwrap().close_code),
     _ => {},
 }
 ```
@@ -1384,16 +1433,16 @@ import stdlib::net::ws::*;
 
 fn run() -> i32 {
     let r: !*WebSocket = WebSocket::connect("wss://echo.example.com/sock");
-    if !r.ok { println!("connect:", r.err); return 1; }
-    let ws: *WebSocket = r.val;
+    if r.is_err() { println!("connect:", r.unwrap_err()); return 1; }
+    let ws: *WebSocket = r.unwrap();
 
     let s: !i32 = ws.send_text("ping me");
-    if !s.ok { println!("send:", s.err); ws.close(1011, "send failed"); return 1; }
+    if s.is_err() { println!("send:", s.unwrap_err()); ws.close(1011, "send failed"); return 1; }
 
     for let i: i32 = 0; i < 8; i++ {
         let m: !*WsMessage = ws.recv();
-        if !m.ok { println!("recv:", m.err); break; }
-        let msg: *WsMessage = m.val;
+        if m.is_err() { println!("recv:", m.unwrap_err()); break; }
+        let msg: *WsMessage = m.unwrap();
         match msg.kind {
             k if k == WsOp::text()   => println!("text:", msg.text),
             k if k == WsOp::binary() => println!("binary bytes:", msg.text.len()),
@@ -1417,8 +1466,8 @@ são suportados — HTTPS roda sobre `stdlib::net::tls::TlsStream`, e quando `ht
 está habilitado o cliente tenta `h2` via ALPN e cai de volta para HTTP/1.1 de
 forma transparente.
 
-Toda chamada retorna `!*HttpResponse` (um Result): teste `.ok`, leia o valor
-em `.val`, a mensagem em `.err`. O tipo da resposta é `HttpResponse` de
+Toda chamada retorna `!*HttpResponse` (um Result): teste `.is_ok()`, leia o valor
+em `.unwrap()`, a mensagem em `.unwrap_err()`. O tipo da resposta é `HttpResponse` de
 `stdlib::http` — seus acessores (`.status`, `.body`, `.header(name)`,
 `.headers(name)`) estão documentados na seção do servidor HTTP.
 
@@ -1426,7 +1475,7 @@ em `.val`, a mensagem em `.err`. O tipo da resposta é `HttpResponse` de
 import stdlib::http::client::*;
 
 let r: !*HttpResponse = http_get("http://example.com/");
-if r.ok { println!(r.val.status, r.val.body.len(), "bytes"); }
+if r.is_ok() { println!(r.unwrap().status, r.unwrap().body.len(), "bytes"); }
 ```
 
 ### `HttpClientRequest`
@@ -1458,7 +1507,7 @@ req.set("Content-Type", "application/json");
 req.body_str("{\"name\":\"new\"}");
 
 let r: !*HttpResponse = HttpClient::new().do(req);
-if r.ok { println!(r.val.status); }   // => 200
+if r.is_ok() { println!(r.unwrap().status); }   // => 200
 ```
 
 ### `HttpClient`
@@ -1525,11 +1574,11 @@ let req: *HttpClientRequest = HttpClientRequest::new("GET", "https://api.example
 req.set("Accept", "application/json");
 
 let r: !*HttpResponse = c.do(req);
-if !r.ok {
-    println!("request failed:", r.err);
+if r.is_err() {
+    println!("request failed:", r.unwrap_err());
     return;
 }
-let resp: *HttpResponse = r.val;
+let resp: *HttpResponse = r.unwrap();
 println!("status:", resp.status);              // => 200
 println!("type:", resp.header("Content-Type")); // => application/json
 ```
@@ -1540,8 +1589,8 @@ POST de JSON e leitura do status, de um header e do body da resposta:
 let c: *HttpClient = HttpClient::new();
 let r: !*HttpResponse = c.post_json("https://api.example.com/users",
                                     "{\"name\":\"alice\"}");
-if r.ok {
-    let resp: *HttpResponse = r.val;
+if r.is_ok() {
+    let resp: *HttpResponse = r.unwrap();
     println!(resp.status);                  // => 201
     println!(resp.header("Location"));      // => /users/7
     println!(resp.body);                    // => {"id":7,"name":"alice"}
@@ -1564,12 +1613,12 @@ c.max_redirects = 10;       // segue até 10 saltos
 let login: !*HttpResponse = c.post("https://example.com/login",
                                    "user=a&pass=b",
                                    "application/x-www-form-urlencoded");
-if !login.ok { println!(login.err); return; }
+if login.is_err() { println!(login.unwrap_err()); return; }
 
 // O cookie de sessão definido acima agora é enviado automaticamente e qualquer
 // redirecionamento 30x de /dashboard é seguido de forma transparente.
 let page: !*HttpResponse = c.get("https://example.com/dashboard");
-if page.ok { println!(page.val.status); }   // => 200
+if page.is_ok() { println!(page.unwrap().status); }   // => 200
 ```
 
 Para inspecionar um redirecionamento em vez de segui-lo, use `do_once`:
@@ -1577,8 +1626,8 @@ Para inspecionar um redirecionamento em vez de segui-lo, use `do_once`:
 ```glide
 let req: *HttpClientRequest = HttpClientRequest::new("GET", "https://example.com/old");
 let r: !*HttpResponse = HttpClient::new().do_once(req);
-if r.ok && r.val.status == 301 {
-    println!("redirects to", r.val.header("Location"));
+if r.is_ok() && r.unwrap().status == 301 {
+    println!("redirects to", r.unwrap().header("Location"));
 }
 ```
 
@@ -1592,7 +1641,37 @@ cliente cai de volta para HTTP/1.1 silenciosamente quando o servidor recusa `h2`
 let c: *HttpClient = HttpClient::new();
 c.http2 = true;
 let r: !*HttpResponse = c.get("https://example.com/");
-if r.ok { println!(r.val.status); }   // => 200 (sobre h2 se oferecido)
+if r.is_ok() { println!(r.unwrap().status); }   // => 200 (sobre h2 se oferecido)
+```
+
+### Transfer-encoding & proxies
+
+O cliente lida de forma transparente com as duas maneiras de um servidor
+enquadrar o corpo da resposta — você sempre lê os bytes já montados de
+`resp.body`:
+
+- **`Content-Length`** — o corpo é lido até o tamanho declarado.
+- **`Transfer-Encoding: chunked`** — o cliente faz o de-chunk do stream
+  (removendo as linhas de tamanho de chunk e trailers) antes de te entregar
+  `resp.body`.
+
+Proxies de encaminhamento são respeitados direto do ambiente, seguindo a
+convenção do `curl` / `wget`:
+
+- `HTTP_PROXY` / `http_proxy` — authority do proxy para requisições `http://`
+  (enviadas em absolute-form ao proxy).
+- `HTTPS_PROXY` / `https_proxy` — proxy para requisições `https://` (aberto como
+  um túnel `CONNECT`, e então TLS ponta-a-ponta até a origem).
+- `NO_PROXY` / `no_proxy` — sufixos de host separados por vírgula que ignoram o
+  proxy; um `*` sozinho desabilita o proxy inteiramente.
+
+Nenhuma mudança de código é necessária — defina as variáveis e as mesmas
+chamadas `get` / `do` passam pelo proxy:
+
+```glide
+// $ HTTPS_PROXY=http://127.0.0.1:8080 NO_PROXY=internal.local ./app
+let r: !*HttpResponse = http_get("https://example.com/");
+if r.is_ok() { println!(r.unwrap().status); }   // buscado pelo túnel CONNECT
 ```
 
 ### `ParsedUrl`
@@ -1626,8 +1705,8 @@ múltiplas requisições ou estado compartilhado (cookies, timeouts), construa
 ```glide
 let r: !*HttpResponse = http_post_json("https://api.example.com/login",
                                        "{\"user\":\"a\",\"pass\":\"b\"}");
-if r.ok && r.val.status == 200 {
-    println!(r.val.body);   // => {"token":"..."}
+if r.is_ok() && r.unwrap().status == 200 {
+    println!(r.unwrap().body);   // => {"token":"..."}
 }
 ```
 ## Servidor HTTP — `HttpResponse`
@@ -1652,7 +1731,7 @@ fn main() -> i32 {
 }
 ```
 
-Limitações da v1: apenas HTTP/1.1 neste caminho (HTTP/2 e HTTP/3 têm
+Limitações da v1: apenas HTTP/1.1 neste caminho (HTTP/2 tem
 seus próprios pontos de entrada), um único handler para todo path (o roteamento fica
 por cima — veja a seção do router), e o corpo é totalmente bufferizado antes de o
 handler rodar (sem uploads em streaming).
@@ -1700,10 +1779,10 @@ fn handler(req: *HttpRequest) -> HttpResponse {
     let host: string = req.header("Host");          // ex.: "localhost:8080"
     let q:    string = req.query("q");              // "" quando não há ?q=
     let v: !*JsonValue = req.body_json();
-    if !v.ok { return HttpResponse::with_status(400).text(v.err); }
-    let name: !string = v.val.get_string("name");
-    if !name.ok { return HttpResponse::with_status(400).text(name.err); }
-    return HttpResponse::ok().text("hi ".concat(name.val).concat(" @ ").concat(host));
+    if v.is_err() { return HttpResponse::with_status(400).text(v.unwrap_err()); }
+    let name: !string = v.unwrap().get_string("name");
+    if name.is_err() { return HttpResponse::with_status(400).text(name.unwrap_err()); }
+    return HttpResponse::ok().text("hi ".concat(name.unwrap()).concat(" @ ").concat(host));
 }
 ```
 
@@ -1834,7 +1913,7 @@ fn root(req: *HttpRequest) -> HttpResponse {
 
 fn main() -> i32 {
     let r: !i32 = http_listen(8080, root);
-    if !r.ok { eprintln(r.err); return 1; }
+    if r.is_err() { eprintln(r.unwrap_err()); return 1; }
     return 0;
 }
 ```
@@ -1848,7 +1927,7 @@ dentro do handler.
 ```glide
 fn main() -> i32 {
     let r: !i32 = https_listen(8443, "cert.pem", "key.pem", root);
-    if !r.ok { eprintln(r.err); return 1; }
+    if r.is_err() { eprintln(r.unwrap_err()); return 1; }
     return 0;
 }
 ```
@@ -1922,7 +2001,7 @@ respondem com um corpo hello-world fixo):
 
 ```glide
 let r: !HttpRequest = parse_http_request("GET /x HTTP/1.1\r\nHost: a\r\n\r\n");
-if r.ok { println!(r.val.method, r.val.path); }   // GET /x
+if r.is_ok() { println!(r.unwrap().method, r.unwrap().path); }   // GET /x
 
 let bytes: string = format_http_response(&HttpResponse::ok().body("hi"));
 ```
@@ -2042,7 +2121,7 @@ fn main() -> i32 {
     r.get("/", root);
     r.get("/users/:id", get_user);
     r.post("/users", create_user);
-    return r.listen(8080).val;
+    return r.listen(8080).unwrap();
 }
 ```
 
@@ -2107,7 +2186,7 @@ Todos os três retornam `!i32`; uma falha de bind surge no braço `err`:
 let r: *Router = Router::new();
 r.get("/", root);
 let res: !i32 = r.listen(8080);
-if !res.ok { println!("listen failed: ", res.err); }
+if res.is_err() { println!("listen failed: ", res.unwrap_err()); }
 ```
 
 ### Middleware & grupos de rotas — `Chain`
@@ -2221,7 +2300,7 @@ fn main() -> i32 {
     let r: *Router = Router::new();
     defer r.free();
     routes!(r);                                // registra get_user + create_user
-    return r.listen(8080).val;
+    return r.listen(8080).unwrap();
 }
 ```
 
@@ -2262,8 +2341,8 @@ impl FromRequest for ApiKey {
 
 // Chame diretamente, ou deixe o @handler fazer:
 let r: !ApiKey = ApiKey::from_request(req);
-if !r.ok { return HttpResponse::from_extract_err(r.err); }  // resposta 401
-let key: string = r.val.key;
+if r.is_err() { return HttpResponse::from_extract_err(r.unwrap_err()); }  // resposta 401
+let key: string = r.unwrap().key;
 ```
 
 `*HttpRequest` em si implementa `FromRequest` como um passthrough identidade, então um handler ainda pode receber a requisição crua.
@@ -2343,8 +2422,8 @@ pub struct Basic {
 
 ```glide
 let r: !Basic = Basic::parse("Basic alice:s3cret");
-if r.ok {
-    // r.val.user => "alice", r.val.pass => "s3cret"
+if r.is_ok() {
+    // r.unwrap().user => "alice", r.unwrap().pass => "s3cret"
 }
 ```
 
@@ -2405,8 +2484,8 @@ Chamando um extractor manualmente:
 
 ```glide
 let r: !Path<i32> = Path::extract(req, "id");
-if !r.ok { return HttpResponse::from_extract_err(r.err); }  // 404 ou 400
-let id: i32 = r.val.val;
+if r.is_err() { return HttpResponse::from_extract_err(r.unwrap_err()); }  // 404 ou 400
+let id: i32 = r.unwrap().val;
 ```
 
 ### `Form` — extractor de body urlencoded
@@ -2492,7 +2571,7 @@ Transforma a string de err de um extractor numa resposta. Um prefixo `"<code>:<m
 
 ```glide
 let r: !Bearer = Bearer::from_request(req);
-if !r.ok { return HttpResponse::from_extract_err(r.err); }
+if r.is_err() { return HttpResponse::from_extract_err(r.unwrap_err()); }
 ```
 
 ## Binding de JSON tipado — `Json<T>`
@@ -2575,14 +2654,14 @@ f.set("token", "abc xyz=99");
 let body: string = f.encode();   // "user=alice&token=abc%20xyz%3D99"
 
 let r: !*FormData = form_decode(body);
-if r.ok {
-    for let i: i32 = 0; i < r.val.len(); i++ {
-        println!(r.val.name_at(i), "=", r.val.value_at(i));
+if r.is_ok() {
+    for let i: i32 = 0; i < r.unwrap().len(); i++ {
+        println!(r.unwrap().name_at(i), "=", r.unwrap().value_at(i));
     }
 }
 
 let resp: !*HttpResponse = http_post_form("https://api.example.com/login", f);
-if resp.ok { println!(resp.val.status); }
+if resp.is_ok() { println!(resp.unwrap().status); }
 ```
 
 ## Bodies multipart — `Multipart`
@@ -2610,7 +2689,7 @@ mp.add_file("avatar", "pic.png", "image/png", bytes);
 
 let c: *HttpClient = HttpClient::new();
 let r: !*HttpResponse = c.post(url, mp.body(), mp.content_type());
-if r.ok { println!(r.val.status); }
+if r.is_ok() { println!(r.unwrap().status); }
 ```
 
 O lado de recebimento é o `MultipartForm` (acima), parseado via sua impl `FromRequest`.
@@ -2685,7 +2764,7 @@ Middlewares compartilham a assinatura `fn(req: *HttpRequest, c: *Chain) ->
 HttpResponse` e são registrados com `r.use_mw(...)`. Cada um chama
 `chain_next(c)` para invocar o resto do pipeline e então pós-processa o
 resultado. Helpers que tocam o sistema de arquivos ou a rede retornam `!T` e
-expõem falhas através de `.ok` / `.err`.
+expõem falhas através de `.is_ok()` / `.unwrap_err()`.
 
 ### CORS — `CorsConfig`
 
@@ -2727,7 +2806,7 @@ fn main() -> i32 {
     r.get("/hello", hello);
     // GET /hello  -> 200 + Access-Control-Allow-Origin: *
     // OPTIONS /hello -> 204 + o bloco de cabeçalhos CORS
-    return r.listen_workers(8080, 4).val;
+    return r.listen_workers(8080, 4).unwrap();
 }
 ```
 
@@ -2878,7 +2957,7 @@ fn main() -> i32 {
     // GET /static/css/site.css -> ./public/css/site.css (+ ETag, Cache-Control)
     // GET /static/            -> ./public/index.html
     // GET /static/../etc      -> 403 forbidden
-    return r.listen_workers(8080, 4).val;
+    return r.listen_workers(8080, 4).unwrap();
 }
 ```
 
@@ -2918,7 +2997,7 @@ fn main() -> i32 {
     r.get("/", page);
     // requisição com Accept-Encoding: gzip -> corpo com gzip, Content-Encoding: gzip
     // requisições pequenas / sem aceitar gzip -> corpo passa intacto
-    return r.listen_workers(8080, 4).val;
+    return r.listen_workers(8080, 4).unwrap();
 }
 ```
 
@@ -3023,11 +3102,11 @@ import stdlib::http::jwt::*;
 fn main() -> i32 {
     let token: string = req_token();        // "<header>.<payload>.<sig>"
     let r: !JwtClaims = jwt_verify(token, "my-shared-secret");
-    if !r.ok {
-        println!(r.err);                    // "401:bad signature" / "401:expired"
+    if r.is_err() {
+        println!(r.unwrap_err());                    // "401:bad signature" / "401:expired"
         return 1;
     }
-    let claims: JwtClaims = r.val;
+    let claims: JwtClaims = r.unwrap();
     println!(claims.sub);                    // ex. "user-42"
     println!(claims.exp.to_string());        // ex. "1900000000"
     return 0;
@@ -3045,10 +3124,10 @@ fn protected(req: *HttpRequest) -> HttpResponse {
     let auth: string = req.header("Authorization");   // "Bearer <token>"
     let token: string = auth.substring(7, auth.len());
     let r: !JwtClaims = jwt_verify(token, "my-shared-secret");
-    if !r.ok {
+    if r.is_err() {
         return HttpResponse::with_status(401).text("unauthorized");
     }
-    return HttpResponse::ok().text("welcome ".concat(r.val.sub));
+    return HttpResponse::ok().text("welcome ".concat(r.unwrap().sub));
 }
 ```
 
@@ -3057,30 +3136,24 @@ fn protected(req: *HttpRequest) -> HttpResponse {
 > assinatura nem suporte assimétrico (RS/ES) neste módulo. O campo `raw` expõe o
 > `*JsonValue` de payload completo para ler claims customizadas além de `sub` /
 > `exp` / `iat`.
-## HTTP/2 & HTTP/3 — `H2Conn`
+## HTTP/2 — `H2Conn`
 
-Dois transportes mais recentes ficam por cima das camadas TLS e UDP vistas antes
-neste capítulo. HTTP/2 (`stdlib::http::h2`) é Glide puro: framing, uma máquina de
-estados de conexão e compressão de headers HPACK, com tanto um cliente (`H2Conn`)
-quanto um loop de servidor (`h2_serve` / `h2_listen`). HTTP/3 (`stdlib::http::h3`)
-embrulha QUIC via libngtcp2 + libnghttp3 e expõe um pequeno conjunto de funções
-livres que espelham o formato do cliente HTTP/1.1.
+O HTTP/2 (`stdlib::http::h2`) fica por cima da camada TLS vista antes neste
+capítulo e é Glide puro: framing, uma máquina de estados de conexão e compressão
+de headers HPACK, com tanto um cliente (`H2Conn`) quanto um loop de servidor
+(`h2_serve`). Ele negocia através do TLS ALPN — o cliente opta por
+`"h2,http/1.1"` para que um servidor que não fale h2 faça fallback para HTTP/1.1
+de forma transparente. A v1 é orientada a GET-e-POST-simples: sem PUSH, sem
+obedecer a priority, sem trailers.
 
-Ambos negociam o protocolo através do TLS ALPN. O cliente opta por
-`"h2,http/1.1"` (ou `"h3"`) para que um servidor que não fale a nova versão faça
-fallback de forma transparente. A v1 de cada transporte é orientada a
-GET-e-POST-simples: sem PUSH, sem obedecer a priority, sem trailers.
-
-### Ressalva de plataforma para HTTP/3
-
-HTTP/3 linka `-lngtcp2 -lngtcp2_crypto_ossl -lnghttp3 -lssl -lcrypto` e precisa da
-**API QUIC do OpenSSL 3.5+** mais o shim estático `ngtcp2_crypto_ossl`. Essa
-combinação está presente no sysroot **windows-gnu** que vem com o release, mas
-**não** nos sysroots musl (Linux) ou macOS hoje. Na prática, HTTP/3 é
-**exclusivo de Windows nos sysroots distribuídos** — no Linux/macOS o linker faz
-fallback para as libs do sistema, que só resolvem se você instalou um toolchain
-OpenSSL 3.5+ / ngtcp2 por conta própria. HTTP/2 não tem tal dependência; funciona
-em todos os targets.
+> [!note]
+> **O HTTP/3 foi removido na 0.9.0.** O antigo `stdlib::http::h3` embrulhava
+> QUIC via `libngtcp2` + `libnghttp3` sobre a API QUIC do OpenSSL — exatamente as
+> dependências de C de terceiros que o esforço de autossuficiência do Glide
+> aposentou. O HTTP/3 voltará mais tarde sobre um transporte QUIC em Glide puro.
+> A base para esse transporte já existe em `stdlib::net::quic` (camadas de
+> pacote, cripto e conexão RFC 9000/9001), mas **não** está ligada a um cliente
+> HTTP/3 ainda e não é uma API pública estável.
 
 ---
 
@@ -3146,8 +3219,8 @@ defer buf.free();
 write_frame(buf, FrameType::ping(), 0, 0, "ABCDEFGH");   // PING de 8 bytes
 
 let hr: !*FrameHeader = read_frame_header(buf, 0);
-if hr.ok {
-    let h: *FrameHeader = hr.val;
+if hr.is_ok() {
+    let h: *FrameHeader = hr.unwrap();
     println!(h.frame_type, h.length, h.stream_id);   // => 6 8 0
 }
 ```
@@ -3198,9 +3271,9 @@ enc.encode_header(block, ":path", "/");
 let dec: *HpackDecoder = HpackDecoder::new();
 let raw: string = _bytes_to_string(block.data, block.len);
 let r: !*Vector<*HpackHeader> = dec.decode_block(raw, block.len);
-if r.ok {
-    for let i: i32 = 0; i < r.val.len(); i++ {
-        let h: *HpackHeader = r.val.get(i);
+if r.is_ok() {
+    for let i: i32 = 0; i < r.unwrap().len(); i++ {
+        let h: *HpackHeader = r.unwrap().get(i);
         println!(h.name, "=", h.value);   // => :method = GET   /   :path = /
     }
 }
@@ -3251,24 +3324,24 @@ fn fetch_h2() -> i32 {
     cfg.alpn = "h2,http/1.1";
 
     let ts: !*TlsStream = TlsStream::connect("nghttp2.org", 443, cfg);
-    if !ts.ok { return 1; }
-    if !ts.val.alpn().eq("h2") {
+    if ts.is_err() { return 1; }
+    if !ts.unwrap().alpn().eq("h2") {
         // Servidor fez fallback para HTTP/1.1 — conduza pelo cliente 1.1.
-        ts.val.close();
+        ts.unwrap().close();
         return 2;
     }
 
-    let h2r: !*H2Conn = H2Conn::over(ts.val);
-    if !h2r.ok { return 3; }
-    let h2: *H2Conn = h2r.val;
+    let h2r: !*H2Conn = H2Conn::over(ts.unwrap());
+    if h2r.is_err() { return 3; }
+    let h2: *H2Conn = h2r.unwrap();
     defer h2.close();
 
     let extras: *Vector<*HpackHeader> = Vector::new();   // sem headers extras
     let r: !*H2Response = h2.request("GET", "/", "nghttp2.org", "https", extras, "");
-    if !r.ok { return 4; }
+    if r.is_err() { return 4; }
 
-    println!("status:", r.val.status);          // => status: 200
-    println!("bytes:", r.val.body.len());
+    println!("status:", r.unwrap().status);          // => status: 200
+    println!("bytes:", r.unwrap().body.len());
     return 0;
 }
 ```
@@ -3298,7 +3371,7 @@ import stdlib::http::*;
 let c: *HttpClient = HttpClient::new();
 c.http2 = true;
 let r: !*HttpResponse = c.get("https://nghttp2.org/");
-if r.ok { println!(r.val.status); }   // => 200
+if r.is_ok() { println!(r.unwrap().status); }   // => 200
 ```
 
 ### `H2ServerStream` + `h2_serve` — servidor HTTP/2
@@ -3340,130 +3413,6 @@ fn serve_conn(client: *TlsStream) {
 }
 ```
 
----
-
-### HTTP/3 sobre QUIC
-
-HTTP/3 é exposto como funções livres mais um tipo de cache de sessão. Lembre-se da
-**ressalva de sysroot exclusivo de Windows** acima. URLs devem ser `https://` (ou
-`h3://`); a porta padrão é 443.
-
-#### Requisições de cliente
-
-- `http3_get(url: string, tls_insecure: bool) -> !*HttpResponse` — GET de tiro único.
-- `http3_request(method: string, url: string, extra_headers: string, body: string, tls_insecure: bool) -> !*HttpResponse` — requisição genérica de tiro único. `extra_headers` é um bloco `Name: Value` unido por CRLF.
-
-`tls_insecure = true` desabilita a verificação de certificado (apenas dev local com
-self-signed). Ambos retornam o familiar `HttpResponse`.
-
-```glide
-import stdlib::http::*;
-import stdlib::http::h3::*;
-
-fn get_over_quic() -> i32 {
-    let r: !*HttpResponse = http3_get("https://cloudflare-quic.com/", false);
-    if !r.ok { println!("h3 failed:", r.err); return 1; }
-    println!("status:", r.val.status);   // => status: 200
-    println!(r.val.body);
-    return 0;
-}
-```
-
-```glide
-let r: !*HttpResponse = http3_request(
-    "POST", "https://api.example.com/x",
-    "Content-Type: application/json\r\n",
-    "{\"hi\":1}", false);
-if r.ok { println!(r.val.status); }
-```
-
-#### `ParsedH3Url`
-
-O parser de URL usado internamente também é público:
-
-```glide
-pub struct ParsedH3Url {
-    pub host: string,
-    pub port: i32,
-    pub path: string,
-}
-```
-
-#### `H3SessionCache` — retomada de sessão 0-RTT
-
-Passar um `H3SessionCache` através de chamadas repetidas de `http3_request_cached`
-permite que a segunda conexão em diante para o mesmo `(host, port)` retome a sessão
-TLS e despache a requisição como early data 0-RTT (economiza ~1 RTT). Em memória por
-padrão; `save`/`load` o persistem em um arquivo binário entre reinicializações.
-
-```glide
-pub struct H3SessionCache { /* handle opaco */ }
-```
-
-Métodos:
-
-- `H3SessionCache::new() -> *H3SessionCache`
-- `free(self)` — libera o cache.
-- `attempts(self) -> i32` — conexões que encontraram e instalaram uma sessão em cache (tentaram 0-RTT).
-- `accepted(self) -> i32` — conexões cujos dados 0-RTT o servidor aceitou. `attempts - accepted` é a contagem de rejeições.
-- `save(self, path: string) -> bool` — serializa para um arquivo binário.
-- `load(self, path: string) -> i32` — relê as entradas (descarta as expiradas; retorna a contagem carregada, 0 num arquivo ausente/corrompido).
-
-E o ponto de entrada de requisição com cache:
-
-- `http3_request_cached(method: string, url: string, extra_headers: string, body: string, tls_insecure: bool, cache: *H3SessionCache) -> !*HttpResponse` — mesmo formato de `http3_request` mas passando o cache. Thread-safe (mutex interno).
-
-```glide
-import stdlib::http::*;
-import stdlib::http::h3::*;
-
-fn resume_demo(url: string) -> i32 {
-    let c: *H3SessionCache = H3SessionCache::new();
-    defer c.free();
-    c.load("h3-sessions.bin");   // 0 na primeira execução; seguro antes de save rodar
-
-    let r1: !*HttpResponse = http3_request_cached("GET", url, "", "", false, c);
-    if !r1.ok { return 1; }       // handshake completo; ticket em cache
-    let r2: !*HttpResponse = http3_request_cached("GET", url, "", "", false, c);
-    if !r2.ok { return 2; }       // retoma a sessão anterior, pode usar 0-RTT
-
-    println!("0-RTT attempts:", c.attempts(), "accepted:", c.accepted());
-    c.save("h3-sessions.bin");
-    return 0;
-}
-```
-
-#### Servidor HTTP/3
-
-- `h3_make_self_signed_cert(cert_path: string, key_path: string, cn: string, days: i32) -> !i32` — escreve um cert + chave PEM self-signed ECDSA-P256 (SAN cobre `DNS:localhost` e `IP:127.0.0.1`), válido por `days` dias. Útil para dev local / testes de loopback.
-- `http3_listen(port: i32, cert_path: string, key_path: string, handler: fn(*HttpRequest) -> HttpResponse) -> !i32` — roda um servidor HTTP/3 na `port` UDP. Uma única thread leitora em C faz demux dos pacotes de entrada entre até 64 conexões; a requisição de cada conexão aceita é despachada para `handler` em sua própria pthread.
-
-`cert_path` / `key_path` são arquivos PEM (mesmo layout de `https_listen`). A
-assinatura do handler é idêntica à dos servidores HTTP/1.1 e HTTP/2.
-
-```glide
-import stdlib::http::*;
-import stdlib::http::h3::*;
-
-fn root(req: *HttpRequest) -> HttpResponse {
-    return HttpResponse::ok().body("hello over QUIC");
-}
-
-fn main() -> i32 {
-    let cert: !i32 = h3_make_self_signed_cert("cert.pem", "key.pem", "localhost", 365);
-    if !cert.ok { println!(cert.err); return 1; }
-
-    let r: !i32 = http3_listen(4443, "cert.pem", "key.pem", root);
-    if !r.ok { println!(r.err); return 1; }   // err em bind / cert ruim
-    return 0;
-}
-```
-
-Limites do servidor v1: um stream de requisição por conexão, sem HTTP/3 PUSH, sem
-descoberta de path-MTU (assume um default seguro de 1200 bytes). Early data 0-RTT é
-aceita no servidor mas apenas para métodos idempotentes — requisições não-`GET`/`HEAD`
-chegando como 0-RTT são rejeitadas com `425 Too Early` para que o cliente retente
-sobre 1-RTT.
 ## Codificação de URL — `url_encode`
 
 Percent-encoding e os structs de URL parseada que os clientes HTTP e
@@ -3499,20 +3448,20 @@ para um byte e copiando todo o resto na íntegra. Note que `+` **não** é
 tratado como espaço — ele é preservado literalmente, casando com o que
 `url_encode` produz (um espaço vira `%20`, nunca `+`). Um `%` no fim da
 string ou seguido por um dígito não-hex é um erro fatal, então a função
-retorna `!string`: leia `.ok`, depois `.val` ou `.err`.
+retorna `!string`: leia `.is_ok()`, depois `.unwrap()` ou `.unwrap_err()`.
 
 ```glide
 let r: !string = url_decode("hello%20world");
-if r.ok { println!(r.val); }       // "hello world"
+if r.is_ok() { println!(r.unwrap()); }       // "hello world"
 
-url_decode("%c3%a9").val;          // => "é"  (hex em minúsculas aceito)
-url_decode("a+b").val;             // => "a+b" (plus mantido literal)
+url_decode("%c3%a9").unwrap();          // => "é"  (hex em minúsculas aceito)
+url_decode("a+b").unwrap();             // => "a+b" (plus mantido literal)
 
 let bad: !string = url_decode("%ZZ");
-if !bad.ok { println!(bad.err); }  // "url_decode: malformed percent escape"
+if bad.is_err() { println!(bad.unwrap_err()); }  // "url_decode: malformed percent escape"
 
 let short: !string = url_decode("%2");
-if !short.ok { println!(short.err); }  // malformado (escape truncado)
+if short.is_err() { println!(short.unwrap_err()); }  // malformado (escape truncado)
 ```
 
 O round-trip encode/decode é sem perdas sobre entrada arbitrária:
@@ -3521,8 +3470,8 @@ O round-trip encode/decode é sem perdas sobre entrada arbitrária:
 let src: string = "azAZ09-_.~/?:#[]@!$&'()*+,;= hé";
 let enc: string = url_encode(src);
 let dec: !string = url_decode(enc);
-if dec.ok {
-    println!(dec.val.eq(src));      // => true
+if dec.is_ok() {
+    println!(dec.unwrap().eq(src));      // => true
 }
 ```
 

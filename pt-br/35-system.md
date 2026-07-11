@@ -24,7 +24,7 @@ Cada módulo é independente — importe apenas os que usar.
 | --- | --- | --- |
 | `stdlib::signal` | 1 enum (3 métodos) + 4 funções livres + 1 helper interno | Sinais do SO entregues como valores `chan<Signal>`. |
 | `stdlib::backtrace` | 2 funções | Percorre a pilha de chamadas ativa em um `*Vector<string>`. |
-| `stdlib::meta` | re-export de `bootstrap::ast` (10+ structs, 100+ constantes, 50+ construtores) | A superfície AST em tempo de compilação para autores de `@proc_macro`. |
+| `stdlib::meta` | re-export de `bootstrap::syntax::ast` (10+ structs, 100+ constantes, 50+ construtores) | A superfície AST em tempo de compilação para autores de `@proc_macro`. |
 | `stdlib::lint` | 8 constantes + 1 função | Nomes para os códigos de aviso embutidos do compilador + um helper para lint customizado. |
 
 ---
@@ -96,7 +96,7 @@ fn main() -> i32 {
     println!(t.name());                    // SIGTERM
 
     let o: Signal = Signal::Other(42);
-    println!(o.name(), o.to_int());        // SIG#42 42
+    println!(o.name(), o.to_int());        // SIG#0x2a 42
 
     match s {
         Int  => { println!("interrupt"); }
@@ -414,7 +414,7 @@ diagnóstico, em vez de travar o compilador.
 > [!note]
 > `println!`, `print!`, `format!`, `panic!`, `dbg!` e `vec_of!` são **builtins**
 > do compilador — não passam pelo expansor declarativo. `vec_of!(a, b, c)` é a
-> contraparte builtin do exemplo `ints!` acima (veja [Vectors](/book/12-vectors)).
+> contraparte builtin do exemplo `ints!` acima (veja [Vectors](/book/14-vectors)).
 
 ---
 
@@ -425,10 +425,10 @@ criam macros `@proc_macro` / `@proc_attr` / `@proc_derive`. O corpo do módulo �
 um único re-export:
 
 ```glide
-pub import bootstrap::ast::*;
+pub import bootstrap::syntax::ast::*;
 ```
 
-Ele espelha deliberadamente os nomes internos de `bootstrap::ast` do compilador,
+Ele espelha deliberadamente os nomes internos de `bootstrap::syntax::ast` do compilador,
 mas protege as bibliotecas de macros de refatorações internas — importar
 `stdlib::meta` aparece como uma dependência normal, em vez de mexer nas
 entranhas do compilador. Uma proc macro é executada no interpretador embutido do
@@ -463,7 +463,7 @@ Os tipos de nós AST que sua macro constrói e inspeciona. Todos os campos são
 
 O campo `kind` de cada nó contém um desses discriminantes `i32`. O catálogo é
 grande; a tabela lista os prefixos e uma fatia representativa. O conjunto
-completo vive em `bootstrap::ast` e é re-exportado literalmente.
+completo vive em `bootstrap::syntax::ast` e é re-exportado literalmente.
 
 | Prefixo | Quantidade | Exemplos |
 | --- | --- | --- |
@@ -548,7 +548,7 @@ import stdlib::meta::*;
 @proc_macro(describe_first)
 fn impl_describe_first(args: *Vector<Expr>) -> *Vector<Stmt> {
     let out: *Vector<Stmt> = Vector::new();
-    let label: string = "unknown";
+    let mut label: string = "unknown";  // reatribuída abaixo, então `mut`
     if args.len() > 0 {
         let first: Expr = args.get(0);
         if first.kind == EX_INT    { label = "int"; }
@@ -606,7 +606,7 @@ fn main() -> i32 {
 > [!tip]
 > O conjunto completo de construtores `expr_*` / `stmt_*` / `ty_*` e as
 > constantes de kind `EX_*`/`ST_*`/`TY_*`/`UN_*`/`OP_*` é grande e vive em
-> `bootstrap::ast`; `stdlib::meta` re-exporta tudo literalmente. Consulte esse
+> `bootstrap::syntax::ast`; `stdlib::meta` re-exporta tudo literalmente. Consulte esse
 > módulo para a lista exaustiva — os nomes são idênticos. As variantes
 > `*_unsafe` (`expr_ident_unsafe`, `stmt_let_unsafe`) pulam a etapa de
 > preenchimento de defaults; prefira as formas simples, a menos que você tenha

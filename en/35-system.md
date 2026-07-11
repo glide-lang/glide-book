@@ -23,7 +23,7 @@ Each module is independent — import only the ones you use.
 | --- | --- | --- |
 | `stdlib::signal` | 1 enum (3 methods) + 4 free fns + 1 internal helper | OS signals delivered as `chan<Signal>` values. |
 | `stdlib::backtrace` | 2 fns | Walk the live call stack into a `*Vector<string>`. |
-| `stdlib::meta` | re-export of `bootstrap::ast` (10+ structs, 100+ consts, 50+ constructors) | The compile-time AST surface for `@proc_macro` authors. |
+| `stdlib::meta` | re-export of `bootstrap::syntax::ast` (10+ structs, 100+ consts, 50+ constructors) | The compile-time AST surface for `@proc_macro` authors. |
 | `stdlib::lint` | 8 consts + 1 fn | Names for the compiler's built-in warning codes + a custom-lint helper. |
 
 ---
@@ -95,7 +95,7 @@ fn main() -> i32 {
     println!(t.name());                    // SIGTERM
 
     let o: Signal = Signal::Other(42);
-    println!(o.name(), o.to_int());        // SIG#42 42
+    println!(o.name(), o.to_int());        // SIG#0x2a 42
 
     match s {
         Int  => { println!("interrupt"); }
@@ -411,7 +411,7 @@ of hanging the compiler.
 > `println!`, `print!`, `format!`, `panic!`, `dbg!`, and `vec_of!` are compiler
 > **builtins** — they don't go through the declarative expander. `vec_of!(a, b,
 > c)` is the builtin counterpart of the `ints!` example above (see
-> [Vectors](/book/12-vectors)).
+> [Vectors](/book/14-vectors)).
 
 ---
 
@@ -422,10 +422,10 @@ author `@proc_macro` / `@proc_attr` / `@proc_derive` macros. The module body is
 a single re-export:
 
 ```glide
-pub import bootstrap::ast::*;
+pub import bootstrap::syntax::ast::*;
 ```
 
-It deliberately mirrors the compiler's internal `bootstrap::ast` names but
+It deliberately mirrors the compiler's internal `bootstrap::syntax::ast` names but
 shields macro libraries from internal refactors — importing `stdlib::meta`
 reads as a normal dependency rather than poking at the compiler's guts. A proc
 macro runs in the compiler's embedded interpreter **at compile time** (before
@@ -459,7 +459,7 @@ read e.g. `expr.kind`, `expr.int_val`, `expr.line`, `stmt.kind`.
 
 Each node's `kind` field holds one of these `i32` discriminants. The catalog is
 large; the table lists the prefixes and a representative slice. The full set
-lives in `bootstrap::ast` and is re-exported verbatim.
+lives in `bootstrap::syntax::ast` and is re-exported verbatim.
 
 | Prefix | Count | Examples |
 | --- | --- | --- |
@@ -543,7 +543,7 @@ import stdlib::meta::*;
 @proc_macro(describe_first)
 fn impl_describe_first(args: *Vector<Expr>) -> *Vector<Stmt> {
     let out: *Vector<Stmt> = Vector::new();
-    let label: string = "unknown";
+    let mut label: string = "unknown";  // reassigned below, so `mut`
     if args.len() > 0 {
         let first: Expr = args.get(0);
         if first.kind == EX_INT    { label = "int"; }
@@ -599,7 +599,7 @@ fn main() -> i32 {
 > [!tip]
 > The complete set of `expr_*` / `stmt_*` / `ty_*` constructors and the
 > `EX_*`/`ST_*`/`TY_*`/`UN_*`/`OP_*` kind constants is large and lives in
-> `bootstrap::ast`; `stdlib::meta` re-exports all of it verbatim. Consult that
+> `bootstrap::syntax::ast`; `stdlib::meta` re-exports all of it verbatim. Consult that
 > module for the exhaustive list — its names are identical. The `*_unsafe`
 > variants (`expr_ident_unsafe`, `stmt_let_unsafe`) skip the default-filling
 > step; prefer the plain forms unless you have a specific reason.

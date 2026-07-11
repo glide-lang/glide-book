@@ -2,7 +2,7 @@
 
 # E-mail (SMTP / IMAP / POP3)
 
-Os módulos `stdlib::mail` do Glide cobrem o lado cliente completo do e-mail: construa uma mensagem com `Mail` (RFC 5322 + MIME), envie-a com `SmtpClient` / `SmtpSession`, e leia caixas de entrada com `ImapSession` (IMAP4rev1) ou `Pop3Session` (POP3). Todos os transportes operam sobre TCP puro ou TLS via `stdlib::net`.
+Os módulos `stdlib::mail` do Glide cobrem o lado cliente completo do e-mail: construa uma mensagem com `Mail` (RFC 5322 + MIME), envie-a com `SmtpClient` / `SmtpSession`, e leia caixas de entrada com `ImapSession` (IMAP4rev1) ou `Pop3Session` (POP3). Todos os transportes operam sobre TCP puro ou TLS via `stdlib::net`. O TLS é a própria pilha TLS 1.2/1.3 do Glide, escrita em Glide puro — sem OpenSSL, sem o botão `GLIDE_TLS_BACKEND` — de modo que tanto as portas de TLS implícito (465 / 993 / 995) quanto o upgrade STARTTLS na porta 587 funcionam sem nenhuma dependência externa. Veja [TLS e redes seguras](/book/33-tls-and-secure-networking) para os detalhes do transporte.
 
 ## Importação
 
@@ -27,7 +27,7 @@ import stdlib::mail::pop3::*;      // Pop3Session, Pop3MsgInfo
 | `pop3` | `Pop3Session`, `Pop3MsgInfo` | `Pop3Session::connect`, `.login`, `.stat`, `.list`, `.retrieve`, `.delete`, `.noop`, `.quit`, `.close` |
 
 > [!note]
-> Toda chamada que pode falhar retorna um Result `!T` cujo erro é uma string legível por humanos (ex.: `"smtp: 535 authentication failed"`). Verifique `.ok` e leia `.err`, ou propague com `?` em uma função que retorna `!T`. Falhas de `connect`, banners inválidos, códigos de status inesperados e sockets encerrados abruptamente todos surgem dessa forma.
+> Toda chamada que pode falhar retorna um Result `!T` cujo erro é uma string legível por humanos (ex.: `"smtp: 535 authentication failed"`). Verifique `.is_ok()` e leia o valor com `.unwrap()` (ou a mensagem com `.unwrap_err()`), ou propague com `?` em uma função que retorna `!T`. Falhas de `connect`, banners inválidos, códigos de status inesperados e sockets encerrados abruptamente todos surgem dessa forma.
 
 ## O tipo `Mail`
 
@@ -204,7 +204,7 @@ fn main() -> !i32 {
 
     // Separador de linha em branco ausente → erro.
     let bad: !*Mail = parse_mail("From: x\r\nno blank line");
-    println!("err surfaces:", !bad.ok);
+    println!("err surfaces:", !bad.is_ok());
     return ok(0);
 }
 ```
@@ -212,6 +212,9 @@ fn main() -> !i32 {
 ## SMTP — envio
 
 Conecte, opcionalmente faça upgrade via STARTTLS ou envolva desde o primeiro byte (porta 465), opcionalmente autentique, depois execute a máquina de estados `MAIL FROM` / `RCPT TO` / `DATA` / `QUIT`.
+
+> [!note]
+> Ambos os caminhos de TLS usam a pilha TLS escrita em Glide puro. `use_tls` envolve o socket desde o primeiro byte; `use_starttls` envia `STARTTLS`, depois reanexa o mesmo motor TLS sobre o stream TCP já aberto e refaz o EHLO sobre o canal protegido. Nenhum dos dois precisa de OpenSSL ou de qualquer biblioteca TLS em C.
 
 | Item | Assinatura | Descrição |
 | --- | --- | --- |
@@ -283,7 +286,7 @@ fn main() -> i32 {
     m.body = "hi";
 
     let r: !i32 = c.send(m);
-    if !r.ok { println!(r.err); return 1; }
+    if !r.is_ok() { println!(r.unwrap_err()); return 1; }
     return 0;
 }
 ```
@@ -309,7 +312,7 @@ fn main() -> i32 {
     m.body = "x";
 
     let r: !i32 = c.send(m);
-    if !r.ok { println!(r.err); return 1; }
+    if !r.is_ok() { println!(r.unwrap_err()); return 1; }
     return 0;
 }
 ```
@@ -383,15 +386,15 @@ fn main() -> i32 {
     c.use_tls = true;
 
     let r: !*SmtpSession = c.connect();
-    if !r.ok { println!(r.err); return 1; }
-    let s: *SmtpSession = r.val;
+    if !r.is_ok() { println!(r.unwrap_err()); return 1; }
+    let s: *SmtpSession = r.unwrap();
     println!("host:", s.host);
     println!("advertised:", s.auth_mechs);
 
     for let i: i32 = 0; i < 3; i++ {
         let m: *Mail = build(i);
         let sr: !i32 = s.send_mail(m);
-        if !sr.ok { println!(sr.err); }
+        if !sr.is_ok() { println!(sr.unwrap_err()); }
     }
     let _q: !i32 = s.quit();
     s.close();
@@ -457,33 +460,33 @@ import stdlib::mail::imap::*;
 
 fn main() -> i32 {
     let r: !*ImapSession = ImapSession::connect("imap.example.com", 993, true);
-    if !r.ok { println!(r.err); return 1; }
-    let p: *ImapSession = r.val;
+    if !r.is_ok() { println!(r.unwrap_err()); return 1; }
+    let p: *ImapSession = r.unwrap();
     println!("host:", p.host);
 
     let lr: !i32 = p.login("me@example.com", "app-password");
-    if !lr.ok { println!(lr.err); p.close(); return 1; }
+    if !lr.is_ok() { println!(lr.unwrap_err()); p.close(); return 1; }
 
     let count: !i32 = p.select("INBOX");
-    if count.ok && count.val > 0 {
+    if count.is_ok() && count.unwrap() > 0 {
         let raw: !string = p.fetch(1);
-        if raw.ok {
-            let m: !*Mail = parse_mail(raw.val);
-            if m.ok { println!("subject:", m.val.subject); }
+        if raw.is_ok() {
+            let m: !*Mail = parse_mail(raw.unwrap());
+            if m.is_ok() { println!("subject:", m.unwrap().subject); }
         }
         let _f: !i32 = p.store_flag(1, "\\Seen", true);   // marca como lido
     }
 
     let un: !*Vector<i32> = p.search_unseen();
-    if un.ok { println!("unread:", un.val.len()); }
+    if un.is_ok() { println!("unread:", un.unwrap().len()); }
 
     let fr: !*Vector<i32> = p.search_from("alice@example.com");
-    if fr.ok { println!("from alice:", fr.val.len()); }
+    if fr.is_ok() { println!("from alice:", fr.unwrap().len()); }
 
     let hits: !*Vector<i32> = p.search("UNSEEN SUBJECT \"alert\"");
-    if hits.ok {
-        for let i: i32 = 0; i < hits.val.len(); i++ {
-            println!("msg #", hits.val.get(i));
+    if hits.is_ok() {
+        for let i: i32 = 0; i < hits.unwrap().len(); i++ {
+            println!("msg #", hits.unwrap().get(i));
         }
     }
 
@@ -509,8 +512,8 @@ import stdlib::mail::imap::*;
 
 fn main() -> i32 {
     let r: !*ImapSession = ImapSession::connect("imap.example.com", 993, true);
-    if !r.ok { println!(r.err); return 1; }
-    let p: *ImapSession = r.val;
+    if !r.is_ok() { println!(r.unwrap_err()); return 1; }
+    let p: *ImapSession = r.unwrap();
     let _l: !i32 = p.login("me@example.com", "pw");
 
     // Faz APPEND de um rascunho na caixa Drafts.
@@ -525,8 +528,8 @@ fn main() -> i32 {
     let _is: !i32 = p.idle_start();
     while true {
         let line: !string = p.idle_next();
-        if !line.ok { break; }
-        if line.val.contains("EXISTS") { break; }   // novo e-mail chegou
+        if !line.is_ok() { break; }
+        if line.unwrap().contains("EXISTS") { break; }   // novo e-mail chegou
     }
     let _ie: !i32 = p.idle_stop();
 
@@ -586,24 +589,24 @@ import stdlib::mail::pop3::*;
 
 fn main() -> i32 {
     let r: !*Pop3Session = Pop3Session::connect("pop.example.com", 995, true);
-    if !r.ok { println!(r.err); return 1; }
-    let p: *Pop3Session = r.val;
+    if !r.is_ok() { println!(r.unwrap_err()); return 1; }
+    let p: *Pop3Session = r.unwrap();
     println!("host:", p.host);
 
     let _l: !i32 = p.login("me@example.com", "app-password");
 
     let st: !*Pop3MsgInfo = p.stat();
-    if st.ok { println!(st.val.idx, "msgs,", st.val.size, "bytes"); }
+    if st.is_ok() { println!(st.unwrap().idx, "msgs,", st.unwrap().size, "bytes"); }
 
     let lst: !*Vector<*Pop3MsgInfo> = p.list();
-    if lst.ok {
-        for let i: i32 = 0; i < lst.val.len(); i++ {
-            let info: *Pop3MsgInfo = lst.val.get(i);
+    if lst.is_ok() {
+        for let i: i32 = 0; i < lst.unwrap().len(); i++ {
+            let info: *Pop3MsgInfo = lst.unwrap().get(i);
             println!("#", info.idx, "size", info.size);
             let raw: !string = p.retrieve(info.idx);
-            if raw.ok {
-                let m: !*Mail = parse_mail(raw.val);
-                if m.ok { println!("subject:", m.val.subject); }
+            if raw.is_ok() {
+                let m: !*Mail = parse_mail(raw.unwrap());
+                if m.is_ok() { println!("subject:", m.unwrap().subject); }
             }
         }
     }
@@ -621,6 +624,7 @@ fn main() -> i32 {
 
 ## Veja também
 
-- `net::tcp` / `net::tls` — o transporte sobre o qual toda sessão de e-mail é construída; `timeout_ms` e `tls_insecure` mapeiam para controles no nível do stream.
-- `base64` — usado internamente para codificação de anexos e tokens de AUTH PLAIN/LOGIN do SMTP.
-- `time` — `Mail.to_rfc5322` usa para preencher automaticamente o cabeçalho `Date`.
+- [TLS e redes seguras](/book/33-tls-and-secure-networking) — o motor TLS 1.2/1.3 escrito em Glide puro por trás de toda sessão `use_tls` / STARTTLS, além da verificação de certificado e `tls_insecure`.
+- [Redes](/book/32-net) — `net::tcp` / `net::tls`, o transporte sobre o qual toda sessão de e-mail é construída; `timeout_ms` e `tls_insecure` mapeiam para controles no nível do stream.
+- [Codificação & hashing](/book/27-encoding) — `base64`, usado internamente para codificação de anexos e tokens de AUTH PLAIN/LOGIN do SMTP.
+- [Tempo](/book/19-time) — `Mail.to_rfc5322` usa para preencher automaticamente o cabeçalho `Date`.

@@ -26,6 +26,18 @@ fn main() -> i32 {
 > [!mistake] Assinaturas `extern` não são verificadas contra o C
 > O compilador confia na sua declaração. Se você disser que `printf` retorna `i32` mas passar especificadores de formato que não batem com os argumentos, isso é comportamento indefinido no nível C — o Glide não consegue enxergar dentro da função C para validá-la. Corresponda exatamente ao protótipo C real.
 
+### Handles C opacos: `extern type`
+
+Muitas APIs C te entregam um ponteiro para uma struct cujo layout você nunca toca — um `FILE*`, um contexto de biblioteca, um handle do sistema operacional. Declare o tipo como opaco com `extern type` e passe-o adiante por trás de um ponteiro:
+
+```glide
+extern type FILE;                                  // opaco — o Glide nunca vê seus campos
+extern fn fopen(path: *u8, mode: *u8) -> *FILE;
+extern fn fclose(f: *FILE) -> i32;
+```
+
+O Glide registra o nome mas nunca aprende seu tamanho, então um `extern type` opaco só pode ser usado **por trás de um ponteiro** (`*FILE`). Peça um por valor e você recebe um erro `opaque-extern-type`, porque o compilador não consegue fazer o layout de algo que não consegue medir.
+
 ## Embutindo C: `c_raw!`
 
 Quando você precisa de mais do que uma única função — um header, um helper estático, cola de plataforma — `c_raw!` despeja **C verbatim** diretamente na saída gerada. No nível superior, é onde você faz `#include` e define helpers:
@@ -91,14 +103,14 @@ Para o raro caminho crítico onde você quer instruções exatas, `asm!` mapeia 
 
 ```glide
 fn read_tsc() -> u64 {
-    let lo: u32 = 0;
-    let hi: u32 = 0;
+    let mut lo: u32 = 0;
+    let mut hi: u32 = 0;
     asm! volatile { "rdtsc" : "=a"(lo), "=d"(hi) }
     return ((hi as u64) << 32) | (lo as u64);
 }
 ```
 
-O marcador `volatile` diz ao compilador para não reordenar nem eliminar o bloco mesmo que suas saídas não pareçam ser usadas de outra forma. A forma mais simples é apenas uma instrução: `asm! { "nop" }`.
+O marcador `volatile` diz ao compilador para não reordenar nem eliminar o bloco mesmo que suas saídas não pareçam ser usadas de outra forma. Qualquer binding em que um operando de saída escreve (`lo`, `hi` aqui) precisa ser declarado `let mut` — o checker trata uma escrita de asm como qualquer outra mutação. A forma mais simples é apenas uma instrução: `asm! { "nop" }`.
 
 ## O escape hatch mais profundo: `naked fn`
 
@@ -116,7 +128,7 @@ Este é o nível mais baixo que a linguagem alcança. Você quase nunca vai prec
 
 ## Encaminhando flags para o compilador C: `--cflag` / `--ldflag`
 
-Como o Glide transpila para C e linka com `zig cc` (clang por baixo) ou um `gcc`/`clang` do sistema, toda flag que essas ferramentas entendem também é um escape hatch. O `glide build` encaminha flags arbitrárias por três canais:
+Como o Glide transpila para C e linka com um compilador C de verdade — o `gcc`/`clang` do host por padrão, ou o backend zig embutido em uma instalação `--bundle` — toda flag que essas ferramentas entendem também é um escape hatch. (`GLIDE_DEBUG_CC=1` imprime qual backend um build de fato invoca.) O `glide build` encaminha flags arbitrárias por três canais:
 
 ```bash
 # CLI — repetível; entra por último, então vence
@@ -188,7 +200,7 @@ Esse é o livro — de `glide run hello.glide` até chamar assembly. Você viu a
 
 A partir daqui:
 
-- **Os [capítulos da biblioteca padrão](/book/10-prelude)** — cada função pública, módulo por módulo, com exemplos.
+- **Os [capítulos da biblioteca padrão](/book/12-prelude)** — cada função pública, módulo por módulo, com exemplos.
 - **Os [exemplos](/examples)** — programas maiores que combinam todas as peças.
 
 Vá construir algo de verdade com isso.

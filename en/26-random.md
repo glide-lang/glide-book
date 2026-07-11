@@ -10,6 +10,13 @@ Seed deterministically with [`Rng::with_seed`](#rngwith_seed) for runs you can
 replay, or from the monotonic clock with [`Rng::from_clock`](#rngfrom_clock)
 for "random enough".
 
+> [!warn]
+> `Rng` is a *pseudo*-random generator: its stream is fully determined by the
+> seed and trivial to predict. Never use it for passwords, session tokens,
+> keys, or nonces. For unpredictable, security-grade randomness reach for the
+> operating-system CSPRNG — `random_bytes` / `random_u64` in
+> [Cryptography](/book/28-cryptography).
+
 ## Import
 
 ```glide
@@ -127,10 +134,13 @@ Frees the generator's heap allocation. Because the constructors hand back a
 raw `*Rng`, you are responsible for the lifetime — `defer r.free();` right
 after construction is the idiomatic pattern.
 
-> [!mistake]
-> Don't `let r* = ...` an `Rng` expecting auto-drop: the constructors return a
-> raw `*Rng`, which does not auto-free. Always pair construction with
-> `defer r.free();`.
+> [!tip]
+> Two binding styles work. The examples here use `let r: *Rng = …` — a raw
+> pointer you own, so you pair it with `defer r.free();`. Glide also offers an
+> *owned* binding: `let r* = Rng::with_seed(42)` auto-frees the generator at
+> the end of its scope, so you never write `free` by hand. Mixing the two is
+> safe (the compiler still frees exactly once, no double free), but pick one —
+> the owned `let r*` is the shortest leak-free option.
 
 ## Drawing values
 
@@ -316,7 +326,7 @@ fn pick(r: *Rng, v: *Vector<i32>) -> i32 {
 fn main() -> i32 {
     let nums: *Vector<i32> = Vector::new();
     defer nums.free();
-    push_all!(nums, 10, 20, 30, 40, 50);
+    nums.push_all!(10, 20, 30, 40, 50);
 
     let r: *Rng = Rng::with_seed(99);
     defer r.free();
@@ -395,10 +405,14 @@ fn main() -> i32 {
 
 > [!note]
 > These bytes are *not* cryptographically secure. xorshift64\* is for
-> simulations and tests — never for keys, tokens, or nonces.
+> simulations and tests — never for keys, tokens, or nonces. For secure random
+> bytes, use `random_bytes` from the OS CSPRNG in
+> [Cryptography](/book/28-cryptography).
 
 ## See also
 
 - [`time`](time) — `now_ns()` is what `from_clock` seeds from.
+- [Cryptography](/book/28-cryptography) — for security-grade randomness
+  (`random_bytes`, `random_u64`), backed by the operating-system CSPRNG.
 - The `vector` reference — `Vector::new`, `push`, `get`, `set`, `len` used in
   the recipes above.

@@ -1,20 +1,23 @@
-<!-- desc: API reference for Glide's encoding, crypto and compression modules — base64, hex, ByteBuffer, SHA/HMAC hashes, gzip inflate and in-memory tar extraction. -->
+<!-- desc: API reference for Glide's encoding and compression modules — base64, hex, URL percent-encoding, a growable ByteBuffer, pure-Glide gzip/DEFLATE compress and inflate, and in-memory tar extraction. -->
 
-# Encoding, crypto & compression
+# Encoding & compression
 
 Glide's standard library ships the byte-level primitives most wire protocols
-need: Base64 and hex text codecs, a growable `ByteBuffer`, SHA-256/SHA-1 and
-HMAC-SHA-256 hashing, gzip/zlib inflate, and an in-memory tar extractor. All
-of these treat a Glide `string` as an opaque byte sequence (the same
-convention across the whole module group).
+need: Base64, hex and URL percent-encoding text codecs, a growable
+`ByteBuffer`, pure-Glide gzip/zlib/DEFLATE compression **and** inflation, and
+an in-memory tar extractor. All of these treat a Glide `string` as an opaque
+byte sequence (the same convention across the whole module group).
+
+Cryptographic hashing, HMAC, AEAD, key exchange and signatures live in their
+own module, `stdlib::crypto` — see [Cryptography](/book/28-cryptography).
 
 ## Import
 
 ```glide
 import stdlib::base64::*;
 import stdlib::hex::*;
+import stdlib::url::*;
 import stdlib::bytes::*;
-import stdlib::crypto::*;
 import stdlib::compress::*;
 import stdlib::tar::*;
 ```
@@ -28,15 +31,17 @@ use.
 | --- | --- |
 | `base64` | `b64_encode`, `b64_decode` |
 | `hex` | `hex_encode`, `hex_decode` |
-| `bytes` | struct `ByteBuffer` + `new`/`free`/`len`/`cap`/`push`/`push_str`/`at`/`clear`/`as_string` |
-| `crypto` | `sha256`, `sha256_hex`, `sha1`, `sha1_hex`, `hmac_sha256`, `hmac_sha256_hex` |
-| `compress` | `gzip_decode` |
+| `url` | `url_encode`, `url_decode` |
+| `bytes` | struct `ByteBuffer` + `new`/`with_capacity`/`from_string`/`free`/`len`/`cap`/`push`/`push_str`/`push_int`/`push_bytes`/`push_buf`/`push_codepoint`/`at`/`clear`/`as_string`/`to_string` |
+| `compress` | `gzip_encode`, `gzip_decode` |
 | `tar` | `tar_extract` |
 
 > [!note]
-> There is no MD5, no SHA-512, no DEFLATE *encoder*, no gzip *encoder*, and no
-> tar *creator* in the stdlib today. `compress` only inflates; `tar` only
-> extracts. The crypto surface is exactly the six functions listed above.
+> `compress` both compresses and inflates (gzip/zlib/raw DEFLATE); `tar` only
+> *extracts* (there is no tar *creator*). Hashing, HMAC and every other
+> cryptographic primitive moved to `stdlib::crypto`
+> ([Cryptography](/book/28-cryptography)) — this chapter is data encoding, not
+> crypto.
 
 ## base64
 
@@ -72,19 +77,19 @@ fn main() -> i32 {
     println!(b64_encode(""));                // "" (empty in, empty out)
 
     let r: !string = b64_decode(enc);
-    if r.ok {
-        println!(r.val);                     // "Hello"
+    if r.is_ok() {
+        println!(r.unwrap());                // "Hello"
     }
 
     // Errors: one per failure mode.
     let e1: !string = b64_decode("***");     // out-of-alphabet byte
-    if !e1.ok { println!(e1.err); }          // "invalid base64 character"
+    if e1.is_err() { println!(e1.unwrap_err()); } // "invalid base64 character"
 
     let e2: !string = b64_decode("AB=C");    // data after a pad byte
-    if !e2.ok { println!(e2.err); }          // "invalid base64 padding"
+    if e2.is_err() { println!(e2.unwrap_err()); } // "invalid base64 padding"
 
     let e3: !string = b64_decode("A");       // length % 4 == 1
-    if !e3.ok { println!(e3.err); }          // "invalid base64 length"
+    if e3.is_err() { println!(e3.unwrap_err()); } // "invalid base64 length"
 
     // Default-on-error with `??`.
     let dec: string = b64_decode("not!valid") ?? "fallback";
@@ -101,7 +106,8 @@ fn main() -> i32 {
 
 > [!tip]
 > `b64_decode` returns a `!string`, so propagate with `?` inside a `-> !i32`
-> entry point, default with `?? "..."`, or branch on `.ok`/`.err`/`.val`.
+> entry point, default with `?? "..."`, or branch on `.is_ok()` /
+> `.unwrap()` / `.unwrap_err()`.
 
 ## hex
 
@@ -139,10 +145,10 @@ fn main() -> !i32 {
     if up.eq(lo) { println!("case-insensitive ok"); }
 
     let e1: !string = hex_decode("abc");     // odd number of digits
-    if !e1.ok { println!(e1.err); }          // "odd length"
+    if e1.is_err() { println!(e1.unwrap_err()); } // "odd length"
 
     let e2: !string = hex_decode("xy");      // not hex digits
-    if !e2.ok { println!(e2.err); }          // "non-hex char"
+    if e2.is_err() { println!(e2.unwrap_err()); } // "non-hex char"
 
     return ok(0);
 }
@@ -150,9 +156,60 @@ fn main() -> !i32 {
 
 > [!tip]
 > `hex_encode` pairs naturally with the raw-digest hash functions in
-> `stdlib::crypto` (`sha256`, `sha1`, `hmac_sha256`) when you want hex output
-> but already hold the raw bytes: `hex_encode(sha256(x))` equals
+> `stdlib::crypto` ([Cryptography](/book/28-cryptography)) when you want hex
+> output but already hold the raw bytes: `hex_encode(sha256(x))` equals
 > `sha256_hex(x)`.
+
+## url
+
+Percent-encoding for URL components (RFC 3986). Encoding is infallible and
+always returns a `string`; decoding returns `!string` because a malformed
+`%XX` escape is rejected.
+
+| Function | Signature | Description |
+| --- | --- | --- |
+| `url_encode` | `pub fn url_encode(s: string) -> string` | Percent-encode `s`. Unreserved characters pass through; every other byte becomes `%XX`. |
+| `url_decode` | `pub fn url_decode(s: string) -> !string` | Inverse of `url_encode`. `err` on a malformed escape. |
+
+`url_encode` leaves the **unreserved** set (RFC 3986 §2.3 — `A-Z a-z 0-9` and
+`- _ . ~`) untouched and rewrites every other byte as `%XX` with **upper-case**
+hex. It is byte-oriented, so a multi-byte UTF-8 character like `é` becomes
+several escapes (`%C3%A9`). `url_decode` replaces each `%XX` with the
+corresponding byte and `err`s on a stray `%` at end-of-string or one followed
+by non-hex digits:
+
+| Condition | `err` message |
+| --- | --- |
+| `%` at end, or `%` + non-hex digit(s) | `"url_decode: malformed percent escape"` |
+
+```glide
+import stdlib::url::*;
+
+fn main() -> i32 {
+    println!(url_encode("hello world"));     // "hello%20world"
+    println!(url_encode("a&b=c"));           // "a%26b%3Dc"
+    println!(url_encode("café"));            // "caf%C3%A9" (upper-case hex)
+
+    let r: !string = url_decode("hello%20world");
+    if r.is_ok() { println!(r.unwrap()); }   // "hello world"
+
+    let bad: !string = url_decode("%ZZ");    // %  followed by non-hex
+    if bad.is_err() { println!(bad.unwrap_err()); }
+    // "url_decode: malformed percent escape"
+
+    // Round-trips any component.
+    let round: string = url_decode(url_encode("a b&c")) ?? "?";
+    println!(round);                         // "a b&c"
+
+    return 0;
+}
+```
+
+> [!note]
+> This is component encoding: `url_encode` escapes `&`, `=`, `/` and `?` too,
+> so it is meant for a single query value or path segment, not a whole URL. It
+> emits upper-case hex (`%C3`), while `hex_encode` emits lower-case — the two
+> codecs are not interchangeable.
 
 ## bytes — `ByteBuffer`
 
@@ -176,17 +233,27 @@ formats) can pass the pointer plus `len` straight to a C `write`.
 
 ### Methods
 
+Methods take an idiomatic `self` receiver (the explicit `self: *ByteBuffer`
+form still compiles).
+
 | Method | Signature | Description |
 | --- | --- | --- |
 | `new` | `pub fn new() -> *ByteBuffer` | Allocate an empty buffer with 16-byte initial capacity. |
-| `free` | `pub fn free(self: *ByteBuffer)` | Release the data buffer and the struct. Pointer dangles afterwards. |
-| `len` | `pub fn len(self: *ByteBuffer) -> i32` | Bytes currently in the buffer. |
-| `cap` | `pub fn cap(self: *ByteBuffer) -> i32` | Allocated capacity (`>= len()`). |
-| `push` | `pub fn push(self: *ByteBuffer, b: u8)` | Append one byte; reallocates when full. |
-| `push_str` | `pub fn push_str(self: *ByteBuffer, s: string)` | Append every byte of `s` (no NUL appended). |
-| `at` | `pub fn at(self: *ByteBuffer, i: i32) -> u8` | Read the byte at index `i`. No bounds check. |
-| `clear` | `pub fn clear(self: *ByteBuffer)` | Reset `len` to 0; capacity preserved for reuse. |
-| `as_string` | `pub fn as_string(self: *ByteBuffer) -> string` | Materialize the bytes as a fresh, independent string (one copy). |
+| `with_capacity` | `pub fn with_capacity(n: i32) -> *ByteBuffer` | Empty buffer pre-sized to hold at least `n` bytes without a regrow. |
+| `from_string` | `pub fn from_string(s: string) -> *ByteBuffer` | Fresh buffer holding the bytes of `s`. Inverse of `as_string`. |
+| `free` | `pub fn free(self)` | Release the data buffer and the struct. Pointer dangles afterwards. |
+| `len` | `pub fn len(self) -> i32` | Bytes currently in the buffer. |
+| `cap` | `pub fn cap(self) -> i32` | Allocated capacity (`>= len()`). |
+| `push` | `pub fn push(self, b: u8)` | Append one byte; reallocates when full. |
+| `push_str` | `pub fn push_str(self, s: string)` | Append every byte of `s` (no NUL appended). |
+| `push_int` | `pub fn push_int(self, n: i64)` | Append the decimal text of an integer. |
+| `push_bytes` | `pub fn push_bytes(self, src: *u8, n: i32)` | Append `n` raw bytes read from `src`. |
+| `push_buf` | `pub fn push_buf(self, other: *ByteBuffer)` | Append every byte of another buffer. |
+| `push_codepoint` | `pub fn push_codepoint(self, cp: i32)` | Append the UTF-8 encoding (1–4 bytes) of a Unicode codepoint. |
+| `at` | `pub fn at(self, i: i32) -> u8` | Read the byte at index `i`. No bounds check. |
+| `clear` | `pub fn clear(self)` | Reset `len` to 0; capacity preserved for reuse. |
+| `as_string` | `pub fn as_string(self) -> string` | Materialize the bytes as a fresh, independent string (one copy). |
+| `to_string` | `pub fn to_string(self) -> string` | Same as `as_string`; the idiomatic way to finish building a string. |
 
 ### Building and inspecting a buffer
 
@@ -258,157 +325,67 @@ fn main() -> i32 {
 > Always pair `ByteBuffer::new()` with `defer b.free();`. The buffer is a raw
 > pointer, not an auto-drop `let v*`, so the compiler will not free it for you.
 
-## crypto — hashes & HMAC
+## compress — gzip / zlib / DEFLATE
 
-SHA-256 (RFC 6234), SHA-1 (RFC 3174) and HMAC-SHA-256 (RFC 2104). The
-implementation is hand-written C inside a `c_raw!` block (no OpenSSL
-dependency). Each algorithm comes in two flavours: a **raw** variant returning
-the digest as raw bytes packed in a `string`, and a **`_hex`** variant
-returning lowercase hex.
-
-| Function | Signature | Output |
-| --- | --- | --- |
-| `sha256` | `pub fn sha256(data: string) -> string` | 32 raw bytes |
-| `sha256_hex` | `pub fn sha256_hex(data: string) -> string` | 64 lowercase hex chars |
-| `sha1` | `pub fn sha1(data: string) -> string` | 20 raw bytes |
-| `sha1_hex` | `pub fn sha1_hex(data: string) -> string` | 40 lowercase hex chars |
-| `hmac_sha256` | `pub fn hmac_sha256(key: string, msg: string) -> string` | 32 raw bytes |
-| `hmac_sha256_hex` | `pub fn hmac_sha256_hex(key: string, msg: string) -> string` | 64 lowercase hex chars |
-
-The `_hex` and raw flavours hash the same bytes, so `hex_encode(sha256(x))`
-equals `sha256_hex(x)` (and likewise for SHA-1 / HMAC).
-
-```glide
-import stdlib::crypto::*;
-import stdlib::hex::*;
-
-fn main() -> i32 {
-    // SHA-256
-    println!(sha256_hex(""));
-    // e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-    println!(sha256_hex("abc"));
-    // ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-
-    // Raw digest -> hex equals the _hex variant.
-    let raw: string = sha256("hello");
-    println!(hex_encode(raw));
-    // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
-
-    // SHA-1
-    println!(sha1_hex(""));      // da39a3ee5e6b4b0d3255bfef95601890afd80709
-    println!(sha1_hex("abc"));   // a9993e364706816aba3e25717850c26c9cd0d89d
-    println!(hex_encode(sha1("abc")));
-
-    // HMAC-SHA-256
-    let mac: string = hmac_sha256_hex(
-        "key", "The quick brown fox jumps over the lazy dog");
-    println!(mac);
-    // f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
-
-    let macraw: string = hmac_sha256("secret", "payload");
-    println!(hex_encode(macraw));
-    // b82fcb791acec57859b989b430a826488ce2e479fdf92326bd0a2e8375a42ba4
-
-    return 0;
-}
-```
-
-Known reference digests:
-
-| Call | Result |
-| --- | --- |
-| `sha256_hex("")` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
-| `sha256_hex("abc")` | `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad` |
-| `sha1_hex("")` | `da39a3ee5e6b4b0d3255bfef95601890afd80709` |
-| `sha1_hex("abc")` | `a9993e364706816aba3e25717850c26c9cd0d89d` |
-| `hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog")` | `f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8` |
-
-### Worked example: the RFC 6455 WebSocket handshake
-
-The one place SHA-1 is still mandated: a server computes
-`Sec-WebSocket-Accept` as `base64(sha1(client_key + magic_guid))`.
-
-```glide
-import stdlib::crypto::*;
-import stdlib::base64::*;
-
-const WS_GUID: string = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-fn ws_accept(client_key: string) -> string {
-    let combined: string = client_key.concat(WS_GUID);
-    let digest: string = sha1(combined);     // 20 raw bytes
-    return b64_encode(digest);
-}
-
-fn main() -> i32 {
-    // RFC 6455 example vector.
-    println!(ws_accept("dGhlIHNhbXBsZSBub25jZQ=="));
-    // s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
-    return 0;
-}
-```
-
-> [!mistake]
-> **SHA-1 is cryptographically broken** (practical collisions since 2017). Use
-> it *only* for legacy protocols that mandate it — notably the RFC 6455
-> WebSocket handshake. For everything security-sensitive, use SHA-256 /
-> HMAC-SHA-256.
-
-> [!note]
-> These entry points treat `data`, `key` and `msg` as NUL-terminated
-> cstrings: an embedded NUL byte truncates the input at that point (the C side
-> uses `strlen`). To hash a binary blob containing NULs you currently need a
-> different path — a `sha256_bytes(*ByteBuffer)` is not yet wired.
-
-## compress — gzip / zlib inflate
-
-A single decode function backed by zlib (`-lz`). It auto-detects a gzip *or*
-zlib wrapper (`inflateInit2(&zs, 15 + 32)`). There is **no encode counterpart**
-in this module — it exists to inflate fetched tarballs.
+Compression and decompression, both implemented **natively in Glide** — a
+direct port of the canonical reference inflater (`puff.c`) plus an LZ77 +
+fixed-Huffman encoder. There is **no `-lz`** and no zlib linkage anywhere; the
+module exists so the package manager can fetch and unpack GitHub's gzipped
+codeload tarballs with zero C dependencies.
 
 | Function | Signature | Description |
 | --- | --- | --- |
-| `gzip_decode` | `pub fn gzip_decode(input: string, in_len: i32, out_len: *i32) -> *void` | Inflate a gzip/zlib buffer. Returns a fresh `malloc`'d buffer; the decoded byte count is written through `out_len`. |
+| `gzip_encode` | `pub fn gzip_encode(input: string, in_len: i32, out_len: *i32) -> *void` | Compress `in_len` bytes with a gzip wrapper. Returns a fresh `malloc`'d buffer; the compressed byte count is written through `out_len`. |
+| `gzip_decode` | `pub fn gzip_decode(input: string, in_len: i32, out_len: *i32) -> *void` | Inflate a gzip/zlib/raw-DEFLATE buffer. Auto-detects the wrapper. Returns a fresh `malloc`'d buffer; the decoded byte count is written through `out_len`. |
 
-The returned pointer is `null` on any decode error (and `out_len` is set to
-`0`). On success the caller owns the buffer: either `free` it, or wrap it with
-the internal `__glide_string_from_buf(buf, out_len)` (which copies into
-arena-tracked memory) and free the original.
+Both take the input length explicitly and return a `malloc`'d buffer plus the
+output byte count through `out_len`. The returned pointer is `null` on any
+error (and `out_len` is set to `0`). On success the caller owns the buffer:
+either `free` it, or wrap it with the internal
+`__glide_string_from_buf(buf, out_len)` (which copies into arena-tracked
+memory) and free the original. `gzip_encode` writes standard gzip, decodable
+by any inflater; `gzip_decode` accepts gzip, zlib **and** raw-DEFLATE streams.
 
 ```glide
 import stdlib::compress::*;
-import stdlib::fs::*;
 
 extern fn __glide_string_from_buf(buf: *void, n: i32) -> string;
 
 fn main() -> i32 {
-    let mut raw_len: i32 = 0;
-    let payload: string = fs_read_bytes("archive.gz", &raw_len);
-    if raw_len <= 0 { return 1; }
+    let msg: string = "hello hello hello hello hello world";
 
-    let mut out_len: i32 = 0;
-    let buf: *void = gzip_decode(payload, raw_len, &out_len);
-    if buf == null { return 1; }             // null on any decode error
+    // Compress.
+    let mut clen: i32 = 0;
+    let cbuf: *void = gzip_encode(msg, msg.len(), &clen);
+    if cbuf == null { return 1; }
+    let gz: string = __glide_string_from_buf(cbuf, clen);
+    free(cbuf);
+    println!(clen);                          // compressed byte count
 
-    let decoded: string = __glide_string_from_buf(buf, out_len);
-    free(buf);
-    println!(out_len);
+    // Inflate the gzip we just produced.
+    let mut dlen: i32 = 0;
+    let dbuf: *void = gzip_decode(gz, clen, &dlen);
+    if dbuf == null { return 1; }            // null on any decode error
+    let round: string = __glide_string_from_buf(dbuf, dlen);
+    free(dbuf);
+
+    if round.eq(msg) { println!("round-trip ok"); }
 
     return 0;
 }
 ```
 
 > [!note]
-> `gzip_decode` takes the input length explicitly (`in_len`) rather than
-> calling `strlen`, so it is binary-safe — pass the byte count you obtained
+> Both functions take the input length explicitly (`in_len`) rather than
+> calling `strlen`, so they are binary-safe — pass the byte count you obtained
 > from `fs_read_bytes`/the network, not `input.len()` if the buffer may
 > contain NULs. `__glide_string_from_buf` is an internal extern; declare it
-> yourself (as shown) when you need the decoded bytes as a `string`.
+> yourself (as shown) when you need the bytes back as a `string`.
 
 > [!tip]
-> The output buffer starts at `4 * in_len + 64` bytes and doubles on demand,
-> so very high compression ratios still succeed (zlib's `Z_BUF_ERROR` triggers
-> a resize rather than a failure).
+> `gzip_decode`'s output buffer starts at `4 * in_len + 64` bytes and doubles
+> on demand, so very high compression ratios still succeed rather than failing
+> on a too-small guess.
 
 ## tar — in-memory extraction
 

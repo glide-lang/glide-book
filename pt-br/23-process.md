@@ -30,8 +30,8 @@ retorna um `Child`).
 let cmd: *Command = Command::new("git");
 cmd.arg("rev-parse").arg("HEAD").capture_out();
 let r: !ProcessResult = cmd.run();
-if r.ok {
-    println!("HEAD =", r.val.stdout.trim());
+if r.is_ok() {
+    println!("HEAD = ${r.unwrap().stdout.trim()}");
 }
 cmd.free();
 ```
@@ -185,9 +185,8 @@ cmd.arg("build")
    .capture();
 
 let r: !ProcessResult = cmd.run();
-if r.ok { println!("exit:", r.val.exit_code); }
+if r.is_ok() { println!("exit: ${r.unwrap().exit_code}"); }
 cmd.free();
-extras.free();
 ```
 
 > [!tip]
@@ -198,7 +197,8 @@ extras.free();
 
 > [!note]
 > `args(vs)` copia cada string para o vetor `args` interno do comando — não assume a
-> posse de `vs`. Libere o vetor que você passou quando não precisar mais dele.
+> posse de `vs`. Você continua sendo o dono do vetor que passou; ele é liberado
+> automaticamente ao final do seu escopo, então você não precisa liberá-lo manualmente.
 
 ### Captura de saída
 
@@ -215,11 +215,12 @@ stderr do processo filho herdam os do pai, e `ProcessResult.stdout`/`.stderr` se
 let cmd: *Command = Command::new("wc");
 cmd.arg("-l").stdin_str("a\nb\nc\n").capture_out().capture_err();
 let r: !ProcessResult = cmd.run();
-if r.ok {
-    if r.val.exit_code == 0 {
-        println!("lines:", r.val.stdout.trim());   // "3"
+if r.is_ok() {
+    let pr: ProcessResult = r.unwrap();
+    if pr.exit_code == 0 {
+        println!("lines: ${pr.stdout.trim()}");   // "3"
     } else {
-        println!("failed:", r.val.stderr);
+        println!("failed: ${pr.stderr}");
     }
 }
 cmd.free();
@@ -232,14 +233,15 @@ diagnósticos em caso de falha":
 let cmd: *Command = Command::new("gcc");
 cmd.arg("missing.c").capture_err();
 let r: !ProcessResult = cmd.run();
-if r.ok {
-    if r.val.exit_code != 0 {
-        println!("compile failed:", r.val.stderr.trim());
+if r.is_ok() {
+    let pr: ProcessResult = r.unwrap();
+    if pr.exit_code != 0 {
+        println!("compile failed: ${pr.stderr.trim()}");
     } else {
         println!("ok");
     }
 } else {
-    println!("could not launch gcc:", r.err);
+    println!("could not launch gcc: ${r.unwrap_err()}");
 }
 cmd.free();
 ```
@@ -275,9 +277,10 @@ uma saída com código diferente de zero ainda é `ok(...)`.
 
 ```glide
 let r: !ProcessResult = Command::new("echo").arg("hi").capture_out().run();
-if r.ok {
-    println!("exit:", r.val.exit_code);
-    println!("out:",  r.val.stdout.trim());   // "hi"
+if r.is_ok() {
+    let pr: ProcessResult = r.unwrap();
+    println!("exit: ${pr.exit_code}");
+    println!("out:  ${pr.stdout.trim()}");   // "hi"
 }
 ```
 
@@ -307,17 +310,18 @@ e `stdin_str` são ignorados neste caminho — use os pipes em tempo real em seu
 
 ```glide
 let r: !Child = Command::new("sleep").arg("60").spawn();
-if r.ok {
-    let ch: *Child = &r.val;
-    println!("pid:", ch.pid);
+if r.is_ok() {
+    let ch: Child = r.unwrap();
+    println!("pid: ${ch.pid}");
     let k: ! = ch.kill(9);          // SIGKILL no POSIX, TerminateProcess no Windows
-    if !k.ok { println!(k.err); }
+    if k.is_err() { println!(k.unwrap_err()); }
     let res: !ProcessResult = ch.wait();
-    if res.ok {
-        if res.val.signaled {
-            println!("killed by signal", res.val.signal);
+    if res.is_ok() {
+        let pr: ProcessResult = res.unwrap();
+        if pr.signaled {
+            println!("killed by signal ${pr.signal}");
         } else {
-            println!("exited", res.val.exit_code);
+            println!("exited ${pr.exit_code}");
         }
     }
 }
@@ -339,15 +343,15 @@ if r.ok {
 
 ```glide
 let r: !Child = Command::new("true").spawn();
-if r.ok {
-    let res: !ProcessResult = r.val.wait();
-    if res.ok { println!("exited", res.val.exit_code); }
+if r.is_ok() {
+    let res: !ProcessResult = r.unwrap().wait();
+    if res.is_ok() { println!("exited ${res.unwrap().exit_code}"); }
 }
 ```
 
 > [!note]
-> `kill` retorna `!` (um `Result` simples sem valor). Verifique com `if !k.ok`
-> e leia `k.err` para a mensagem — um kill pode falhar se o PID não existir mais
+> `kill` retorna `!` (um `Result` simples sem valor). Verifique com `if k.is_err()`
+> e leia `k.unwrap_err()` para a mensagem — um kill pode falhar se o PID não existir mais
 > ou se você não tiver permissão.
 
 > [!mistake]
@@ -392,22 +396,22 @@ drena stdout e então chama `wait()`:
 let cmd: *Command = Command::new("cat");
 cmd.pipe_stdin().pipe_stdout();
 let r: !Child = cmd.spawn();
-if r.ok {
-    let ch: *Child = &r.val;
+if r.is_ok() {
+    let ch: Child = r.unwrap();
     if ch.stdin != null {
         let w: !i32 = ch.stdin.write("hello\n");
-        if w.ok { println!("wrote", w.val); }
+        if w.is_ok() { println!("wrote ${w.unwrap()}"); }
         let c: ! = ch.stdin.close();        // EOF
-        if !c.ok { println!(c.err); }
+        if c.is_err() { println!(c.unwrap_err()); }
     }
     if ch.stdout != null {
         let all: !string = ch.stdout.read_all();
-        if all.ok { print!(all.val); }
+        if all.is_ok() { print!(all.unwrap()); }
         let oc: ! = ch.stdout.close();
-        if !oc.ok { println!(oc.err); }
+        if oc.is_err() { println!(oc.unwrap_err()); }
     }
     let done: !ProcessResult = ch.wait();
-    if done.ok { println!("exit", done.val.exit_code); }
+    if done.is_ok() { println!("exit ${done.unwrap().exit_code}"); }
 }
 cmd.free();
 ```
@@ -417,20 +421,20 @@ Para transmitir a saída em tempo real sem acumular tudo em buffer, faça um loo
 
 ```glide
 let r: !Child = Command::new("ls").arg("-la").pipe_stdout().spawn();
-if r.ok {
-    let ch: *Child = &r.val;
+if r.is_ok() {
+    let ch: Child = r.unwrap();
     if ch.stdout != null {
         while true {
             let chunk: !string = ch.stdout.read(4096);
-            if !chunk.ok { println!(chunk.err); break; }
-            if chunk.val.len() == 0 { break; }   // EOF
-            print!(chunk.val);
+            if chunk.is_err() { println!(chunk.unwrap_err()); break; }
+            if chunk.unwrap().len() == 0 { break; }   // EOF
+            print!(chunk.unwrap());
         }
         let c: ! = ch.stdout.close();
-        if !c.ok { println!(c.err); }
+        if c.is_err() { println!(c.unwrap_err()); }
     }
     let done: !ProcessResult = ch.wait();
-    if done.ok { println!("exit", done.val.exit_code); }
+    if done.is_ok() { println!("exit ${done.unwrap().exit_code}"); }
 }
 ```
 
@@ -458,7 +462,7 @@ Atuam diretamente sobre um PID, sem envolver `Command` ou `Child`.
 ```glide
 if process_exists(1234) {
     let r: ! = process_kill(1234, 15);   // SIGTERM
-    if !r.ok { println!(r.err); }
+    if r.is_err() { println!(r.unwrap_err()); }
 } else {
     println!("pid 1234 not running");
 }
@@ -467,7 +471,7 @@ if process_exists(1234) {
 > [!tip]
 > `process_exists` retorna um `bool` simples, não um `Result` — ela não pode falhar,
 > apenas responde "este PID está vivo agora?". Já `process_kill` é a que retorna `!`,
-> portanto proteja-a com `if !r.ok`.
+> portanto proteja-a com `if r.is_err()`.
 
 ## Advertências e notas de plataforma
 
@@ -479,8 +483,8 @@ if process_exists(1234) {
   let cmd: *Command = Command::new("sh");
   cmd.arg("-c").arg("ls -la | wc -l").capture_out();
   let r: !ProcessResult = cmd.run();
-  if r.ok && r.val.exit_code == 0 {
-      println!("entries:", r.val.stdout.trim());
+  if r.is_ok() && r.unwrap().exit_code == 0 {
+      println!("entries: ${r.unwrap().stdout.trim()}");
   }
   cmd.free();
   ```
@@ -499,6 +503,6 @@ if process_exists(1234) {
 
 ## Veja também
 
-- [`stdlib::os`](09-os.md) — primitivas de nível mais baixo do sistema operacional (`os_shell` e afins).
-- [`stdlib::env`](10-env.md) — leitura e inspeção das variáveis de ambiente do processo pai.
-- [`fs-io`](08-fs-io.md) — `eprintln` e auxiliares de stream para registrar a saída capturada.
+- [`stdlib::os`](/book/21-os) — primitivas de nível mais baixo do sistema operacional (`os_shell` e afins).
+- [`stdlib::env`](/book/22-env) — leitura e inspeção das variáveis de ambiente do processo pai.
+- [`fs-io`](/book/20-fs-io) — `eprintln` e auxiliares de stream para registrar a saída capturada.
